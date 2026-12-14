@@ -1,0 +1,43 @@
+name: Build
+
+# Every push: test the engine and build "Gill Audio.app" for macOS (Apple Silicon and Intel),
+# kept as a downloadable artifact (Actions tab > the run > Artifacts).
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Rust toolchains
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Tests
+        run: cargo test --workspace --release
+
+      - name: Lints
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Build the app (universal)
+        run: scripts/make-macos-app.sh --universal
+
+      - name: Package
+        run: |
+          mkdir -p dist
+          ditto -c -k --keepParent "target/Gill Audio.app" "dist/Gill-Audio-macOS.zip"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Gill-Audio-macOS
+          path: dist/Gill-Audio-macOS.zip
