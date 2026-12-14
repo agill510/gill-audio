@@ -1373,6 +1373,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "gill-dsp"
+version = "0.1.0"
+dependencies = [
+ "realfft",
+ "rtrb",
+]
+
+[[package]]
 name = "gill-engine"
 version = "0.1.0"
 dependencies = [

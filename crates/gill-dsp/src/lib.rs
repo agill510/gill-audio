@@ -1,0 +1,169 @@
+//! Gill's effects: the sound processing behind both Gill Audio's built-in effects and the AG
+//! plugins (VST3/AU). No UI and no I/O here.
+//!
+//! Every effect works the same way:
+//! - [`Effect::prepare`] allocates everything it needs (call it off the audio thread, or before playback);
+//! - [`Effect::process`] runs in place on a stereo block and never allocates, locks or waits;
+//! - parameters are set by index into the effect's [`ParamInfo`] table, in their real units
+//!   (Hz, dB, ms...), and glide to new settings so moving a knob never clicks.
+
+pub mod biquad;
+pub mod params;
+pub mod util;
+
+pub mod chorus;
+pub mod compressor;
+pub mod convolver;
+pub mod delay;
+pub mod eq;
+pub mod limiter;
+pub mod reverb;
+pub mod saturator;
+
+pub use params::{ParamInfo, Scale, Unit};
+
+pub trait Effect: Send {
+    /// The parameters, in index order.
+    fn params(&self) -> &'static [ParamInfo];
+
+    /// Gets ready to run at `sample_rate` with blocks of up to `max_block` frames. Allocates.
+    fn prepare(&mut self, sample_rate: f64, max_block: usize);
+
+    /// Forgets all sound in flight (delay lines, reverb tails, envelopes).
+    fn reset(&mut self);
+
+    fn set_param(&mut self, index: usize, value: f32);
+
+    fn param(&self, index: usize) -> f32;
+
+    /// Processes a block in place. Both sides have the same length.
+    fn process(&mut self, left: &mut [f32], right: &mut [f32]);
+
+    /// Frames the output runs behind the input (for the host's delay compensation).
+    fn latency(&self) -> usize {
+        0
+    }
+
+    /// The song's tempo, for effects that sync to it.
+    fn set_tempo(&mut self, _bpm: f64) {}
+
+    /// Readouts for the UI, e.g. gain reduction; see each effect for what index means what.
+    fn meter(&self, _index: usize) -> f32 {
+        0.0
+    }
+
+    /// Sets every parameter to its default.
+    fn set_defaults(&mut self) {
+        for (i, p) in self.params().iter().enumerate() {
+            self.set_param(i, p.default);
+        }
+    }
+}
+
+/// The effects, by name, so hosts can make any of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Eq,
+    Compressor,
+    Limiter,
+    Saturator,
+    Delay,
+    Chorus,
+    Reverb,
+    Convolver,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 8] =
+        [Kind::Eq, Kind::Compressor, Kind::Limiter, Kind::Saturator, Kind::Delay, Kind::Chorus, Kind::Reverb, Kind::Convolver];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Eq => "AG-EQ",
+            Kind::Compressor => "AG-Compressor",
+            Kind::Limiter => "AG-Limiter",
+            Kind::Saturator => "AG-Saturator",
+            Kind::Delay => "AG-Delay",
+            Kind::Chorus => "AG-PolyChorus",
+            Kind::Reverb => "AG-Reverb",
+            Kind::Convolver => "AG-Convolver",
+        }
+    }
+
+    pub fn create(self) -> Box<dyn Effect> {
+        match self {
+            Kind::Eq => Box::new(eq::Eq::new()),
+            Kind::Compressor => Box::new(compressor::Compressor::new()),
+            Kind::Limiter => Box::new(limiter::Limiter::new()),
+            Kind::Saturator => Box::new(saturator::Saturator::new()),
+            Kind::Delay => Box::new(delay::Delay::new()),
+            Kind::Chorus => Box::new(chorus::Chorus::new()),
+            Kind::Reverb => Box::new(reverb::Reverb::new()),
+            Kind::Convolver => Box::new(convolver::Convolver::new()),
+        }
+    }
+}
+
+/// Signals and measurements for the tests.
+#[cfg(test)]
+pub(crate) mod testing {
+    pub fn sine(freq: f64, amplitude: f32, sample_rate: f64, frames: usize) -> Vec<f32> {
+        (0..frames).map(|i| amplitude * (std::f64::consts::TAU * freq * i as f64 / sample_rate).sin() as f32).collect()
+    }
+
+    pub fn rms(signal: &[f32]) -> f32 {
+        (signal.iter().map(|v| (v * v) as f64).sum::<f64>() / signal.len().max(1) as f64).sqrt() as f32
+    }
+
+    pub fn peak(signal: &[f32]) -> f32 {
+        signal.iter().fold(0.0f32, |m, v| m.max(v.abs()))
+    }
+
+    pub fn db(x: f32) -> f32 {
+        20.0 * x.max(1e-12).log10()
+    }
+
+    /// Amplitude of the `freq` component (a single-bin DFT over a whole number of cycles is best).
+    pub fn amplitude_at(signal: &[f32], freq: f64, sample_rate: f64) -> f32 {
+        let (mut re, mut im) = (0.0f64, 0.0f64);
+
+        for (i, &x) in signal.iter().enumerate() {
+            let phase = std::f64::consts::TAU * freq * i as f64 / sample_rate;
+            re += x as f64 * phase.cos();
+            im += x as f64 * phase.sin();
+        }
+
+        (2.0 * (re * re + im * im).sqrt() / signal.len() as f64) as f32
+    }
+
+    /// Runs `effect` over a stereo signal in blocks of `block` frames.
+    pub fn run(effect: &mut dyn super::Effect, left: &mut [f32], right: &mut [f32], block: usize) {
+        let mut start = 0;
+
+        while start < left.len() {
+            let end = (start + block).min(left.len());
+            effect.process(&mut left[start..end], &mut right[start..end]);
+            start = end;
+        }
+    }
+
+    /// Checks the effect's processing doesn't depend on the block size and runs without allocating.
+    pub fn check_block_size_independence(make: impl Fn() -> Box<dyn super::Effect>, input: &[f32]) {
+        let render = |block: usize| {
+            let mut effect = make();
+            effect.prepare(48_000.0, 4096);
+            let (mut l, mut r) = (input.to_vec(), input.iter().map(|v| -0.5 * v).collect::<Vec<_>>());
+            run(effect.as_mut(), &mut l, &mut r, block);
+            (l, r)
+        };
+
+        let reference = render(512);
+
+        for block in [1, 13, 64, 4096] {
+            let other = render(block);
+            let worst =
+                reference.0.iter().zip(&other.0).chain(reference.1.iter().zip(&other.1)).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+            assert!(worst < 1e-5, "block size {block} changes the output by {worst}");
+        }
+    }
+}

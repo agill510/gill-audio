@@ -111,7 +111,8 @@ impl GillApp {
     /// Decodes files on a background thread; the results arrive through `loaded_rx`.
     fn load_files(&mut self, files: Vec<PathBuf>, replace: Option<usize>, ctx: &egui::Context) {
         let free = MAX_CHANNELS.saturating_sub(self.channels.len() + self.loading);
-        let files: Vec<PathBuf> = if replace.is_some() { files.into_iter().take(1).collect() } else { files.into_iter().take(free).collect() };
+        let files: Vec<PathBuf> =
+            if replace.is_some() { files.into_iter().take(1).collect() } else { files.into_iter().take(free).collect() };
 
         if files.is_empty() {
             if replace.is_none() {
@@ -236,7 +237,8 @@ impl eframe::App for GillApp {
         }
 
         // Files dropped anywhere on the window become new channels.
-        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
+        let dropped: Vec<PathBuf> =
+            ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
 
         if !dropped.is_empty() {
             self.load_files(dropped, None, &ctx);
@@ -295,8 +297,16 @@ impl GillApp {
             // Wordmark.
             let galley = {
                 let mut job = egui::text::LayoutJob::default();
-                job.append("GILL", 0.0, egui::TextFormat { font_id: sans_semibold(17.0), color: ACCENT, extra_letter_spacing: 2.0, ..Default::default() });
-                job.append(" AUDIO", 0.0, egui::TextFormat { font_id: sans_semibold(17.0), color: TEXT, extra_letter_spacing: 2.0, ..Default::default() });
+                job.append(
+                    "GILL",
+                    0.0,
+                    egui::TextFormat { font_id: sans_semibold(17.0), color: ACCENT, extra_letter_spacing: 2.0, ..Default::default() },
+                );
+                job.append(
+                    " AUDIO",
+                    0.0,
+                    egui::TextFormat { font_id: sans_semibold(17.0), color: TEXT, extra_letter_spacing: 2.0, ..Default::default() },
+                );
                 ui.fonts_mut(|f| f.layout_job(job))
             };
             let (wordmark, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
@@ -306,8 +316,23 @@ impl GillApp {
             // Play / stop.
             let (button, response) = ui.allocate_exact_size(vec2(44.0, 34.0), Sense::click());
             let hovered = response.hovered();
-            painter.rect_filled(button, CornerRadius::same(RADIUS), if self.playing { ACCENT_DEEP } else if hovered { RAISED } else { PANEL });
-            painter.rect_stroke(button, CornerRadius::same(RADIUS), Stroke::new(1.0, if self.playing || hovered { ACCENT } else { LINE_BRIGHT }), StrokeKind::Inside);
+            painter.rect_filled(
+                button,
+                CornerRadius::same(RADIUS),
+                if self.playing {
+                    ACCENT_DEEP
+                } else if hovered {
+                    RAISED
+                } else {
+                    PANEL
+                },
+            );
+            painter.rect_stroke(
+                button,
+                CornerRadius::same(RADIUS),
+                Stroke::new(1.0, if self.playing || hovered { ACCENT } else { LINE_BRIGHT }),
+                StrokeKind::Inside,
+            );
             let c = button.center();
 
             if self.playing {
@@ -326,10 +351,8 @@ impl GillApp {
             // Tempo.
             caption(ui, "BPM");
             let mut tempo = self.tempo;
-            let drag = ui.add_sized(
-                vec2(78.0, 34.0),
-                egui::DragValue::new(&mut tempo).range(MIN_TEMPO..=MAX_TEMPO).speed(0.25).fixed_decimals(1),
-            );
+            let drag =
+                ui.add_sized(vec2(78.0, 34.0), egui::DragValue::new(&mut tempo).range(MIN_TEMPO..=MAX_TEMPO).speed(0.25).fixed_decimals(1));
 
             if drag.double_clicked() {
                 tempo = 140.0;
@@ -353,10 +376,17 @@ impl GillApp {
 
             // Position: bar and beat of the step playing.
             let step = if self.playing { self.output.handle.shared.step() } else { 0 };
-            let position = format!("{}.{}.{}", step / STEPS_PER_BAR + 1, (step % STEPS_PER_BAR) / STEPS_PER_BEAT + 1, step % STEPS_PER_BEAT + 1);
+            let position =
+                format!("{}.{}.{}", step / STEPS_PER_BAR + 1, (step % STEPS_PER_BAR) / STEPS_PER_BEAT + 1, step % STEPS_PER_BEAT + 1);
             let (pos_rect, _) = ui.allocate_exact_size(vec2(84.0, 34.0), Sense::hover());
             painter.rect_filled(pos_rect, CornerRadius::same(RADIUS), PANEL);
-            painter.text(pos_rect.center(), Align2::CENTER_CENTER, position, mono_bold(15.0), if self.playing { ACCENT_BRIGHT } else { TEXT_DIM });
+            painter.text(
+                pos_rect.center(),
+                Align2::CENTER_CENTER,
+                position,
+                mono_bold(15.0),
+                if self.playing { ACCENT_BRIGHT } else { TEXT_DIM },
+            );
             ui.add_space(16.0);
 
             // Pattern length.
@@ -377,9 +407,19 @@ impl GillApp {
                 let bar = Rect::from_min_size(pos2(meter.left(), meter.center().y + 7.0), vec2(meter.width(), 3.0));
                 painter.rect_filled(bar, CornerRadius::same(1), LINE);
                 let used = self.cpu.clamp(0.0, 1.0);
-                painter.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * used, bar.height())), CornerRadius::same(1), if used > 0.7 { WARNING } else { ACCENT });
+                painter.rect_filled(
+                    Rect::from_min_size(bar.min, vec2(bar.width() * used, bar.height())),
+                    CornerRadius::same(1),
+                    if used > 0.7 { WARNING } else { ACCENT },
+                );
                 painter.text(pos2(meter.left(), meter.center().y - 5.0), Align2::LEFT_CENTER, theme::caption("CPU"), mono(10.5), TEXT_DIM);
-                painter.text(pos2(meter.right(), meter.center().y - 5.0), Align2::RIGHT_CENTER, format!("{:.0}%", used * 100.0), mono_bold(11.0), TEXT);
+                painter.text(
+                    pos2(meter.right(), meter.center().y - 5.0),
+                    Align2::RIGHT_CENTER,
+                    format!("{:.0}%", used * 100.0),
+                    mono_bold(11.0),
+                    TEXT,
+                );
             });
         });
     }
@@ -446,7 +486,13 @@ impl GillApp {
             let painter = ui.painter();
             painter.rect_stroke(rect.shrink(1.0), CornerRadius::same(10), Stroke::new(1.0, LINE), StrokeKind::Inside);
             painter.text(rect.center() - vec2(0.0, 12.0), Align2::CENTER_CENTER, "Drop your samples here", sans_medium(18.0), TEXT_DIM);
-            painter.text(rect.center() + vec2(0.0, 16.0), Align2::CENTER_CENTER, "kicks, snares, hats, 808s… or click + Add samples", sans(13.5), TEXT_FAINT);
+            painter.text(
+                rect.center() + vec2(0.0, 16.0),
+                Align2::CENTER_CENTER,
+                "kicks, snares, hats, 808s… or click + Add samples",
+                sans(13.5),
+                TEXT_FAINT,
+            );
             return;
         }
 
@@ -497,10 +543,27 @@ impl GillApp {
         let response = ui.interact(name_rect, ui.scope_id().with(("name", index)), Sense::click());
         let hovered = response.hovered();
         painter.rect_filled(name_rect, CornerRadius::same(RADIUS), if hovered { RAISED } else { PANEL });
-        painter.rect_stroke(name_rect, CornerRadius::same(RADIUS), Stroke::new(1.0, if hovered { LINE_BRIGHT.gamma_multiply(1.4) } else { LINE }), StrokeKind::Inside);
+        painter.rect_stroke(
+            name_rect,
+            CornerRadius::same(RADIUS),
+            Stroke::new(1.0, if hovered { LINE_BRIGHT.gamma_multiply(1.4) } else { LINE }),
+            StrokeKind::Inside,
+        );
         let name = elide(&channel.name, 21);
-        painter.text(pos2(name_rect.left() + 12.0, name_rect.center().y), Align2::LEFT_CENTER, name, sans_medium(13.5), if channel.muted { TEXT_DIM } else { TEXT });
-        painter.text(pos2(name_rect.right() - 10.0, name_rect.center().y), Align2::RIGHT_CENTER, format!("{}", index + 1), mono(10.0), TEXT_FAINT);
+        painter.text(
+            pos2(name_rect.left() + 12.0, name_rect.center().y),
+            Align2::LEFT_CENTER,
+            name,
+            sans_medium(13.5),
+            if channel.muted { TEXT_DIM } else { TEXT },
+        );
+        painter.text(
+            pos2(name_rect.right() - 10.0, name_rect.center().y),
+            Align2::RIGHT_CENTER,
+            format!("{}", index + 1),
+            mono(10.0),
+            TEXT_FAINT,
+        );
 
         if response.clicked() {
             actions.push(Action::Preview(index));
@@ -525,14 +588,20 @@ impl GillApp {
         let channel = &self.channels[index];
         let fader = Rect::from_min_size(pos2(x, row.top()), vec2(FADER_WIDTH, ROW_HEIGHT));
 
-        if let Some(gain) = mini_slider(ui, &painter, fader, ui.scope_id().with(("gain", index)), channel.gain, 0.0..=1.0, DEFAULT_GAIN, false, |v| format!("Volume {:.0}%", v * 100.0)) {
+        if let Some(gain) =
+            mini_slider(ui, &painter, fader, ui.scope_id().with(("gain", index)), channel.gain, 0.0..=1.0, DEFAULT_GAIN, false, |v| {
+                format!("Volume {:.0}%", v * 100.0)
+            })
+        {
             actions.push(Action::SetGain(index, gain));
         }
 
         x += FADER_WIDTH + 10.0;
         let pan = Rect::from_min_size(pos2(x, row.top()), vec2(PAN_WIDTH, ROW_HEIGHT));
 
-        if let Some(value) = mini_slider(ui, &painter, pan, ui.scope_id().with(("pan", index)), channel.pan, -1.0..=1.0, 0.0, true, pan_text) {
+        if let Some(value) =
+            mini_slider(ui, &painter, pan, ui.scope_id().with(("pan", index)), channel.pan, -1.0..=1.0, 0.0, true, pan_text)
+        {
             actions.push(Action::SetPan(index, value));
         }
 
@@ -627,7 +696,11 @@ fn mini_slider(
     let position = |v: f32| track.left() + (v - min) / span * track.width();
     let from = if bipolar { position((min + max) * 0.5) } else { track.left() };
     let to = position(shown);
-    painter.rect_filled(Rect::from_x_y_ranges(from.min(to)..=from.max(to), track.y_range()), CornerRadius::same(2), if active { ACCENT_BRIGHT } else { ACCENT });
+    painter.rect_filled(
+        Rect::from_x_y_ranges(from.min(to)..=from.max(to), track.y_range()),
+        CornerRadius::same(2),
+        if active { ACCENT_BRIGHT } else { ACCENT },
+    );
 
     if bipolar {
         painter.vline(position((min + max) * 0.5), track.y_range().expand(3.0), Stroke::new(1.0, TEXT_FAINT));
@@ -657,7 +730,17 @@ fn chip(ui: &mut egui::Ui, label: &str, on: bool) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let painter = ui.painter();
     let hovered = response.hovered();
-    painter.rect_filled(rect, CornerRadius::same(RADIUS), if on { ACCENT_DEEP } else if hovered { RAISED } else { PANEL });
+    painter.rect_filled(
+        rect,
+        CornerRadius::same(RADIUS),
+        if on {
+            ACCENT_DEEP
+        } else if hovered {
+            RAISED
+        } else {
+            PANEL
+        },
+    );
     painter.rect_stroke(rect, CornerRadius::same(RADIUS), Stroke::new(1.0, if on { ACCENT } else { LINE_BRIGHT }), StrokeKind::Inside);
     painter.galley(rect.center() - galley.size() * 0.5, galley, if on { ACCENT_BRIGHT } else { TEXT_DIM });
     response
@@ -668,11 +751,7 @@ fn caption(ui: &mut egui::Ui, text: &str) {
 }
 
 fn elide(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
-        text.to_owned()
-    } else {
-        text.chars().take(max - 1).collect::<String>() + "…"
-    }
+    if text.chars().count() <= max { text.to_owned() } else { text.chars().take(max - 1).collect::<String>() + "…" }
 }
 
 fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {

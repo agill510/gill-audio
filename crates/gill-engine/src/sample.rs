@@ -78,11 +78,8 @@ pub fn load_sample(path: &Path, sample_rate: u32) -> Result<SampleData, LoadErro
 
     let track = format.default_track(TrackType::Audio).ok_or(LoadError::Empty)?;
     let track_id = track.id;
-    let params = track
-        .codec_params
-        .as_ref()
-        .and_then(|p| p.audio())
-        .ok_or_else(|| LoadError::Unsupported("no audio codec parameters".into()))?;
+    let params =
+        track.codec_params.as_ref().and_then(|p| p.audio()).ok_or_else(|| LoadError::Unsupported("no audio codec parameters".into()))?;
     let mut decoder = symphonia::default::get_codecs()
         .make_audio_decoder(params, &AudioDecoderOptions::default())
         .map_err(|e| LoadError::Unsupported(e.to_string()))?;
@@ -136,11 +133,7 @@ pub fn load_sample(path: &Path, sample_rate: u32) -> Result<SampleData, LoadErro
         return Err(LoadError::Empty);
     }
 
-    let (left, right) = if source_rate == sample_rate {
-        (left, right)
-    } else {
-        resample(left, right, source_rate, sample_rate)?
-    };
+    let (left, right) = if source_rate == sample_rate { (left, right) } else { resample(left, right, source_rate, sample_rate)? };
 
     let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Sample".into());
     Ok(SampleData { name, path: Some(path.to_path_buf()), left, right })
@@ -154,10 +147,8 @@ pub fn resample(left: Vec<f32>, right: Vec<f32>, from: u32, to: u32) -> Result<(
     let needed = resampler.process_all_needed_output_len(frames);
     let input = [left, right];
     let mut output = [vec![0.0f32; needed], vec![0.0f32; needed]];
-    let input_adapter = SequentialSliceOfVecs::new(&input, 2, frames)
-        .map_err(|e| LoadError::Unsupported(e.to_string()))?;
-    let mut output_adapter = SequentialSliceOfVecs::new_mut(&mut output, 2, needed)
-        .map_err(|e| LoadError::Unsupported(e.to_string()))?;
+    let input_adapter = SequentialSliceOfVecs::new(&input, 2, frames).map_err(|e| LoadError::Unsupported(e.to_string()))?;
+    let mut output_adapter = SequentialSliceOfVecs::new_mut(&mut output, 2, needed).map_err(|e| LoadError::Unsupported(e.to_string()))?;
     let (_, produced) = resampler
         .process_all_into_buffer(&input_adapter, &mut output_adapter, frames, None)
         .map_err(|e| LoadError::Unsupported(e.to_string()))?;

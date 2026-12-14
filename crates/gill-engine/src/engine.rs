@@ -42,16 +42,36 @@ pub enum Command {
     SetPatternLength(usize),
     SetMasterGain(f32),
     /// Replaces the channel's sample (`None` empties the channel).
-    SetSample { channel: usize, sample: Option<Arc<SampleData>> },
-    SetStep { channel: usize, step: usize, on: bool },
-    SetChannelGain { channel: usize, gain: f32 },
+    SetSample {
+        channel: usize,
+        sample: Option<Arc<SampleData>>,
+    },
+    SetStep {
+        channel: usize,
+        step: usize,
+        on: bool,
+    },
+    SetChannelGain {
+        channel: usize,
+        gain: f32,
+    },
     /// -1 is hard left, 0 the centre, 1 hard right.
-    SetChannelPan { channel: usize, pan: f32 },
-    SetChannelMute { channel: usize, muted: bool },
+    SetChannelPan {
+        channel: usize,
+        pan: f32,
+    },
+    SetChannelMute {
+        channel: usize,
+        muted: bool,
+    },
     /// Plays the channel's sample once, whether or not the transport is running.
-    Preview { channel: usize },
+    Preview {
+        channel: usize,
+    },
     /// Removes a channel: the ones after it move up a place, and its sounds stop.
-    RemoveChannel { channel: usize },
+    RemoveChannel {
+        channel: usize,
+    },
 }
 
 /// What the audio thread reports back, read by the UI without locking.
@@ -481,9 +501,11 @@ impl Engine {
         };
 
         // A free voice, or else the oldest one.
-        let index = self.voices.iter().position(|v| !v.is_active()).unwrap_or_else(|| {
-            self.voices.iter().enumerate().min_by_key(|(_, v)| v.started).map_or(0, |(i, _)| i)
-        });
+        let index = self
+            .voices
+            .iter()
+            .position(|v| !v.is_active())
+            .unwrap_or_else(|| self.voices.iter().enumerate().min_by_key(|(_, v)| v.started).map_or(0, |(i, _)| i));
 
         self.voices_started += 1;
         let old = std::mem::replace(

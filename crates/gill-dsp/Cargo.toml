@@ -1,0 +1,9 @@
+[package]
+name = "gill-dsp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+realfft = "3.5.1"
+rtrb = "0.4.1"

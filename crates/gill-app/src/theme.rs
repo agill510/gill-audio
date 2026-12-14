@@ -117,7 +117,9 @@ pub fn install(ctx: &egui::Context) {
         v.widgets.active.fg_stroke = Stroke::new(1.0, TEXT);
         v.widgets.open = v.widgets.active;
 
-        for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
+        for w in
+            [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open]
+        {
             w.corner_radius = radius;
             w.expansion = 0.0;
         }

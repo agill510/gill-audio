@@ -1,11 +1,31 @@
 # Gill Audio
 
-A minimal DAW for recording and making beats. Fast, small, no built-in plugins: you bring your own
-samples. Written in Rust.
+A minimal DAW for recording and making beats. Fast and small, with its own set of effects and no
+third-party plugins: you bring your own samples. Written in Rust.
 
 **Status: early.** Working now: the transport, the metronome and the channel rack (a step sequencer
-playing your samples). Coming next, in order: playlist, recording, mixer (20+ tracks), piano roll,
-WAV/MP3 export, and AG-Tune built in as a vocal tuner.
+playing your samples). The sound processing of eight effects is written and tested (below); their
+windows, and the mixer they'll sit in, are next. Then: playlist, recording, piano roll, WAV/MP3
+export, and AG-Tune built in as a vocal tuner.
+
+## Effects
+
+Each one is written once, in `crates/gill-dsp`, for both Gill Audio's mixer and the plugin
+versions (VST3 and AU, for FL Studio, Ableton, Logic and Reason).
+
+| Effect | What it does |
+| --- | --- |
+| **AG-EQ** | Seven bands: low cut and high cut (12, 24 or 48 dB/oct), low and high shelf, three bells. Draws its own curve. |
+| **AG-Compressor** | Threshold, ratio (to ∞:1), soft knee, attack, release, makeup, mix; peak or RMS detection; gain-reduction meter. |
+| **AG-Limiter** | Look-ahead brickwall (1.5 ms): no sample ever goes over the ceiling. Gain, ceiling, release. |
+| **AG-Saturator** | Tape, tube or hard clip, run at 4x the sample rate to keep aliasing down. Drive, tone, output, mix. |
+| **AG-Delay** | Stereo or ping-pong, free time or synced to the tempo (1/32 to 1/1, triplets, dotted). Filters in the repeats. |
+| **AG-PolyChorus** | Two to eight voices, each with its own sweep, spread across the stereo field. |
+| **AG-Reverb** | Eight-line feedback delay network: predelay, size, decay time, damping, diffusion, width, modulation. |
+| **AG-Convolver** | Reverb from impulse responses: Room, Hall and Plate built in, or load your own. |
+
+Every effect: settings glide so moving a knob never clicks, the result doesn't depend on the
+host's buffer size, and processing never allocates memory (tested under random automation).
 
 ## Run it on a Mac
 
@@ -53,6 +73,7 @@ Once this is on GitHub, every push also builds the app there: **Actions** tab, t
 ## How it's built
 
 ```
+crates/gill-dsp      the effects (shared with the AG plugins). No UI.
 crates/gill-engine   the audio engine: transport, sequencer, sampler, sample loading. No UI.
 crates/gill-app      the app: window and controls (egui), audio output (cpal).
 scripts/             building the macOS app
