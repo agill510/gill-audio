@@ -15,6 +15,9 @@ pub const TEXT_DIM: Color32 = Color32::from_rgb(0x85, 0x93, 0xa7);
 pub const TEXT_FAINT: Color32 = Color32::from_rgb(0x4a, 0x56, 0x68);
 pub const ACCENT: Color32 = Color32::from_rgb(0x4c, 0x8d, 0xff);
 pub const ACCENT_BRIGHT: Color32 = Color32::from_rgb(0x8c, 0xb8, 0xff);
+/// The mixer's volume faders: a quiet silver, set apart from the blue meters beside them.
+pub const VOLUME: Color32 = Color32::from_rgb(0x8e, 0x9a, 0xaa);
+pub const VOLUME_BRIGHT: Color32 = Color32::from_rgb(0xc4, 0xcd, 0xd8);
 pub const ACCENT_DEEP: Color32 = Color32::from_rgb(0x17, 0x30, 0x5c);
 /// Errors and warnings: still in the blue family, lighter so they stand out.
 pub const WARNING: Color32 = Color32::from_rgb(0xb8, 0xd0, 0xff);

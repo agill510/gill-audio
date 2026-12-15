@@ -304,9 +304,9 @@ impl GillApp {
             if silent {
                 TEXT_FAINT
             } else if active {
-                ACCENT_BRIGHT
+                VOLUME_BRIGHT
             } else {
-                ACCENT
+                VOLUME
             },
         );
         let handle = Rect::from_center_size(pos2(fader_track.center().x, handle_y), vec2(22.0, 11.0));
@@ -318,9 +318,9 @@ impl GillApp {
         let meter = Rect::from_min_max(pos2(fader_area.right() - 16.0, fader_track.top()), pos2(fader_area.right(), fader_track.bottom()));
         let half = (meter.width() - 3.0) * 0.5;
 
-        for side in 0..2 {
+        for (side, &level) in track.level.iter().enumerate() {
             let bar = Rect::from_min_size(pos2(meter.left() + side as f32 * (half + 3.0), meter.top()), vec2(half, meter.height()));
-            let db = gain_to_db(track.level[side]);
+            let db = gain_to_db(level);
             level_bar(&painter, bar, meter_position(db), if db > 0.0 { WARNING } else { ACCENT }, false);
         }
 
