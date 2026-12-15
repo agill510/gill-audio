@@ -420,7 +420,7 @@ mod tests {
             let mut envelope = [0.0f32; 64];
             let seconds = gill_convolver_builtin_envelope(1, 48_000.0, envelope.as_mut_ptr(), 64);
             assert!((seconds - 3.5).abs() < 1e-3);
-            assert!(envelope.iter().any(|&v| v == 1.0) && envelope[63] < 0.1);
+            assert!(envelope.contains(&1.0) && envelope[63] < 0.1);
         }
     }
 
