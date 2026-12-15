@@ -1,8 +1,9 @@
 #!/bin/bash
-# Makes "Gill-Audio.dmg" in dist/, to give to someone: the app for Apple Silicon and Intel Macs,
-# with a shortcut to Applications to drag it onto, and a note on opening it the first time.
+# Makes "Gill-Audio.dmg" in dist/, to give to someone: the app, with a shortcut to Applications to
+# drag it onto, and a note on opening it the first time.
 #
-#   scripts/make-dmg.sh
+#   scripts/make-dmg.sh               for Macs like this one (Apple Silicon)
+#   scripts/make-dmg.sh --universal   for Apple Silicon and Intel Macs (slower to build, bigger)
 #
 # Run it on a Mac (it uses Apple's hdiutil). The app isn't signed with an Apple Developer ID, so
 # macOS asks the person to allow it once (see the note in the disk image).
@@ -25,11 +26,14 @@ fi
 
 VERSION=$(sed -nE 's/^version = "([^"]+)"/\1/p' Cargo.toml | head -1)
 
-echo "Getting the Rust parts for Apple Silicon and Intel Macs..."
-rustup target add aarch64-apple-darwin x86_64-apple-darwin
-
-echo "Building Gill Audio for both kinds of Mac (this takes a few minutes)..."
-scripts/make-macos-app.sh --universal
+if [[ "${1:-}" == "--universal" ]]; then
+    rustup target add aarch64-apple-darwin x86_64-apple-darwin
+    echo "Building Gill Audio for Apple Silicon and Intel Macs (this takes a few minutes)..."
+    scripts/make-macos-app.sh --universal
+else
+    echo "Building Gill Audio..."
+    scripts/make-macos-app.sh
+fi
 
 STAGING=$(mktemp -d)
 trap 'rm -rf "$STAGING"' EXIT

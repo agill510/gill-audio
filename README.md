@@ -68,7 +68,7 @@ The first build takes a few minutes; then Gill Audio is in Applications and open
 [CMake](https://cmake.org/download)).
 
 **To give it to a friend:** `scripts/make-dmg.sh` makes `dist/Gill-Audio-<version>.dmg` (for Apple
-Silicon and Intel Macs) and shows it in Finder. Send that file. It isn't signed with an Apple
+Silicon Macs; add `--universal` for Intel Macs too) and shows it in Finder. Send that file. It isn't signed with an Apple
 Developer ID, so the first time they open it, macOS asks them to allow it (System Settings >
 Privacy & Security > Open Anyway); a note in the disk image says how.
 
