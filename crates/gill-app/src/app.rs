@@ -6,6 +6,8 @@ mod files;
 mod mixer;
 mod playlist;
 mod rack;
+mod recording;
+mod settings_window;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -84,9 +86,11 @@ enum Loaded {
     },
     /// A project file, with its samples loaded.
     Project {
-        path: PathBuf,
+        path: Option<PathBuf>,
         file: Box<crate::project_file::ProjectFile>,
         loaded: Box<crate::project_file::Loaded>,
+        /// The project being worked on, loaded again at a new sample rate.
+        reopened: bool,
     },
     /// A file from the browser, to hear.
     Preview {
@@ -146,6 +150,9 @@ pub struct GillApp {
     export: files::ExportState,
     /// A new window title to set.
     title: Option<String>,
+    recording: Option<recording::Recording>,
+    settings_window: settings_window::SettingsWindow,
+    ctx: egui::Context,
 }
 
 impl GillApp {
@@ -159,7 +166,7 @@ impl GillApp {
 
         let (loaded_tx, loaded_rx) = channel();
         let mut app = Self {
-            output: Output::open(),
+            output: Output::open(settings.output_device.as_deref(), settings.buffer_size),
             project: Project::new(),
             tempo: 140.0,
             metronome: false,
@@ -186,6 +193,9 @@ impl GillApp {
             files: files::Files::new(&Project::new(), 140.0),
             export: files::ExportState::default(),
             title: None,
+            recording: None,
+            settings_window: settings_window::SettingsWindow::default(),
+            ctx: cc.egui_ctx.clone(),
             settings,
         };
 
@@ -223,6 +233,11 @@ impl GillApp {
     }
 
     fn toggle_play(&mut self) {
+        if self.recording.is_some() {
+            self.stop_recording();
+            return;
+        }
+
         self.playing = !self.playing;
         self.send(if self.playing { Command::Play } else { Command::Stop });
     }
@@ -359,7 +374,7 @@ impl GillApp {
                     }
                 }
                 Loaded::Ir { track, slot, ir, path } => self.receive_ir(track, slot, ir, path),
-                Loaded::Project { path, file, loaded } => self.receive_project(path, *file, *loaded),
+                Loaded::Project { path, file, loaded, reopened } => self.receive_project(path, *file, *loaded, reopened),
                 Loaded::Preview { path, sample } => {
                     self.send(Command::PreviewSample(sample.clone()));
                     self.browser.preview = Some((path, sample));
@@ -521,6 +536,8 @@ impl eframe::App for GillApp {
         self.module_windows(&ctx, desk);
         self.browser_drag(&ctx);
         self.export_window(&ctx);
+        self.settings_window(&ctx);
+        self.keep_recording();
         self.unsaved_dialog(&ctx);
         self.file_shortcuts(&ctx);
 
@@ -543,7 +560,7 @@ impl eframe::App for GillApp {
             || self.project.mixer.iter().any(|t| t.level[0].max(t.level[1]) > 0.001)
             || !self.open_effects.is_empty() && self.project.mixer.iter().any(|t| t.level[0] > 0.0);
 
-        if self.playing || lights_on || self.loading > 0 {
+        if self.playing || lights_on || self.loading > 0 || self.recording.is_some() {
             ctx.request_repaint_after(Duration::from_millis(16));
         } else {
             ctx.request_repaint_after(Duration::from_secs(1));
@@ -616,6 +633,9 @@ impl GillApp {
             if response.on_hover_text(if self.playing { "Stop (Space)" } else { "Play (Space)" }).clicked() {
                 self.toggle_play();
             }
+
+            ui.add_space(4.0);
+            self.record_button(ui);
 
             ui.add_space(10.0);
 
@@ -909,8 +929,13 @@ impl GillApp {
             });
 
             ui.menu_button("Settings", |ui| {
-                ui.add_enabled(false, egui::Button::new("Audio…"));
-                ui.add_enabled(false, egui::Button::new("Plugins…"));
+                if ui.button("Audio…").clicked() {
+                    self.open_settings(settings_window::Tab::Audio);
+                }
+
+                if ui.button("Plugins…").clicked() {
+                    self.open_settings(settings_window::Tab::Plugins);
+                }
             });
 
             ui.menu_button("View", |ui| {

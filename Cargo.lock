@@ -1372,6 +1372,7 @@ dependencies = [
  "hound",
  "mp3lame-encoder",
  "rfd",
+ "rtrb",
  "serde",
  "serde_json",
 ]

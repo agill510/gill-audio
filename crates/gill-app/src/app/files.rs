@@ -133,16 +133,24 @@ impl GillApp {
 
         std::thread::spawn(move || {
             let loaded = project_file::load_files(&samples, &impulses, rate);
-            let _ = tx.send(Loaded::Project { path, file: Box::new(file), loaded: Box::new(loaded) });
+            let _ = tx.send(Loaded::Project { path: Some(path), file: Box::new(file), loaded: Box::new(loaded), reopened: false });
             ctx.request_repaint();
         });
     }
 
-    pub(super) fn receive_project(&mut self, path: PathBuf, file: ProjectFile, loaded: project_file::Loaded) {
-        let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+    /// A project's samples have loaded. `reopened`: it's the project being worked on, loaded again
+    /// at a new sample rate, so its unsaved changes stay unsaved.
+    pub(super) fn receive_project(&mut self, path: Option<PathBuf>, file: ProjectFile, loaded: project_file::Loaded, reopened: bool) {
+        let dir = path.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf).unwrap_or_else(|| "/".into());
         let tempo = file.tempo;
         let project = file.into_project(&loaded, &dir, self.sample_rate());
-        self.load_project(project, tempo, Some(path));
+        let saved = std::mem::take(&mut self.files.saved);
+        self.load_project(project, tempo, path);
+
+        if reopened {
+            self.files.saved = saved;
+            return;
+        }
 
         if !loaded.missing.is_empty() {
             let names: Vec<String> =

@@ -195,7 +195,10 @@ impl GillApp {
                 let (ui, effect) = crate::project::EffectUi::create(kind, self.sample_rate());
                 self.project.mixer[track].effects[slot] = Some(ui);
                 self.send(Command::SetEffect { track, slot, effect: Some(effect) });
-                self.open_effect(track, slot);
+
+                if self.settings.open_effect_windows {
+                    self.open_effect(track, slot);
+                }
             }
             None => {
                 self.project.mixer[track].effects[slot] = None;

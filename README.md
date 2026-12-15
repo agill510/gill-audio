@@ -3,11 +3,11 @@
 A minimal DAW for recording and making beats. Fast and small, with its own set of effects and no
 third-party plugins: you bring your own samples. Written in Rust.
 
-**Status: early.** Working now: the transport, the metronome, the channel rack (a step sequencer
-playing your samples, one pattern or many), the playlist (patterns and audio clips arranged on
-tracks into a song) and the mixer (a master and 32 inserts, each with eight slots for the eight
-built-in effects below). Next: recording, piano roll, saving projects, WAV/MP3 export, and AG-Tune
-built in as a vocal tuner.
+**Status: early.** Working now: the channel rack (a step sequencer playing your samples), the
+playlist (patterns and audio clips arranged into a song), the mixer (a master and 32 inserts with
+eight effect slots each, and buses), a sample browser, recording from your microphone, saving and
+opening projects, and exporting to WAV or MP3. Six skins. Next: the piano roll, and AG-Tune built in
+as a vocal tuner.
 
 ## Effects
 
@@ -80,12 +80,14 @@ Like FL Studio: make patterns in the channel rack, arrange them on the playlist.
 
 | | |
 | --- | --- |
-| **Add samples** | Drop audio files on the channel rack, or **+ Add samples**. Each becomes a channel. |
+| **Windows** | The playlist, channel rack and mixer are windows: open any together, move and resize them, minimise (the arrow) or close them. **View** (or F5, F6, F9) opens them again; **View > Arrange windows** puts them back. |
+| **Browser** | The sidebar (F8): **+ Folder** adds a folder of sample packs; open its folders, click a file to hear it, drag it onto the rack (a channel) or the playlist (a clip). |
+| **Add samples** | Drag from the browser, drop audio files on the channel rack, or **+ Add samples**. Each becomes a channel. |
 | **Steps** | Click a step to switch it on or off. Hold the button and sweep across steps to paint them. |
 | **Patterns** | The pattern picker in the top bar: choose one, or **+ New pattern**. The rack shows and edits the one chosen; 1, 2 or 4 bars each. |
 | **Playlist** | Click an empty spot to paint the brush (the pattern chosen, or the last clip clicked). Drag a clip to move it, drag its right end to resize it, right-click to delete it, double-click a pattern clip to edit it. |
 | **Audio clips** | Drop audio files on the playlist, or right-click a channel's name and choose **Paint on the playlist**. |
-| **Snap** | Clips snap to a step, a beat or a bar; hold Alt while dragging to place them freely. |
+| **Snap** | The playlist's snap menu: None, 1/16, 1/8, 1/4 (a beat), 1/2 bar or a bar. Hold Alt while dragging to place freely whatever it says. |
 | **Scroll and zoom** | Wheel: up and down. Shift+wheel: sideways. Ctrl+wheel (or pinch): zoom. |
 | **Song position** | Click or drag on the playlist's ruler to set where the song plays from. |
 | **Tracks** | 20 to start, **+ Track** for more (up to 125). The light mutes a track. |
@@ -93,13 +95,18 @@ Like FL Studio: make patterns in the channel rack, arrange them on the playlist.
 | **Mixer** | **MIXER** (or F9). Each new channel gets an insert of its own, named after it. The strips have just the volume fader (double-click for 0 dB) and a meter; click a strip to show its effect slots, pan, mute and solo in the panel on the right. Right-click the name there to rename the track. |
 | **Routing** | The small box after a channel's pan shows its insert (M is the master): click to choose another. Click a playlist track's name to choose where its audio clips play. In the mixer, pick a track and click the arrow under any other strip to send it there too, or to stop: into the master, other inserts (a bus), or both. Soloing a track keeps the buses it plays into. |
 | **Effects** | In the panel: click an empty slot to add one, click an effect to open its window. The light bypasses one effect; **FX ON/OFF** switches all the track's effects at once. Right-click an effect to move it up or down, replace or remove it. Escape closes the window in front. |
-| **Keys** | Space: play/stop. L: pattern/song. F5: playlist. F6: channel rack. F9: mixer. |
+| **Record** | The round button beside Play: plays the song from its position and records your microphone onto the first free playlist track. You don't hear the input while recording; the take is lined up with the beat afterwards and saved in the project's *Recordings* folder. Up to 10 minutes a take. |
+| **Projects** | **File > Save** (Cmd+S) saves a `.gill` file; samples stay where they are (keep them in the project's folder to move it as one). **Open** (Cmd+O), **New** (Cmd+N). Gill Audio asks before unsaved changes are lost. |
+| **Export** | **EXPORT** (top right), **File > Export** or Cmd+E: the song or the current pattern as WAV (16 or 24-bit, or 32-bit float) or MP3 (320, 256 or 192 kbps). Effect tails ring out at the end. |
+| **Settings** | **Settings > Audio**: output device, buffer size, recording input. **Settings > Plugins**: the built-in effects. **View > Skin**: Midnight, Graphite, Emerald, Amber, Crimson or Violet. |
+| **Keys** | Space: play/stop. L: pattern/song. F5: playlist. F6: channel rack. F8: browser. F9: mixer. Cmd+S, Cmd+O, Cmd+N, Cmd+E. |
 | **BPM** | Drag up or down; double-click to type a tempo, or to reset it to 140. |
 | **Click** | The metronome. |
 | **Channel name** | Click to hear the sample. Right-click to paint it on the playlist, replace it or remove the channel. |
 | **Light** | Lights up when the channel plays. Click it to mute the channel. |
 | **Volume / pan** | The two small bars after the name. Drag; hold Shift for fine moves; double-click to reset. |
 | **CPU** | How much of the audio time budget the engine uses (top right). |
+| **Clock** | The time from the song's start (or the pattern's): minutes, seconds, hundredths. Hover it for bar and beat. |
 
 ## How it's built
 

@@ -4,6 +4,7 @@ mod app;
 mod audio;
 mod project;
 mod project_file;
+mod record;
 mod render;
 mod settings;
 mod theme;
