@@ -30,6 +30,7 @@ host's buffer size, and processing never allocates memory (tested under random a
 
 ### The plugin versions
 
+These C++ versions are being replaced by Rust VST3 plugins, and GitHub no longer builds them.
 `plugins/` builds all eight as VST3 and AU plugins (C++ and JUCE around the same Rust effects,
 through `crates/gill-dsp-ffi`), in AG-Tune's style: presets you can save and rename, knobs with
 the effect's own value text, and a display for each (the EQ's curve with draggable bands, the
@@ -68,11 +69,12 @@ scripts/make-macos-app.sh
 open target
 ```
 
-and drag **Gill Audio.app** to Applications. It isn't signed by Apple, so the first time,
-right-click it and choose **Open**.
+and drag **Gill Audio.app** to Applications. It isn't signed by Apple, so the first time macOS
+blocks it: open it once, then **System Settings > Privacy & Security > Open Anyway**.
 
-Once this is on GitHub, every push also builds the app there: **Actions** tab, the latest run,
-**Artifacts**, `Gill-Audio-macOS`.
+GitHub can also build it for you: **Actions** tab > **Build** > **Run workflow**, then download
+`Gill-Audio-macOS` from that run's **Artifacts**. It only runs when asked, because macOS minutes
+count ten times against the free monthly allowance for a private repository.
 
 ## Using it
 

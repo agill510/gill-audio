@@ -1,11 +1,12 @@
 name: Build
 
-# Every push: test the engine and build "Gill Audio.app" for macOS (Apple Silicon and Intel),
-# kept as a downloadable artifact (Actions tab > the run > Artifacts).
+# Builds "Gill Audio.app" for macOS (Apple Silicon and Intel) when you ask for it: Actions tab >
+# Build > Run workflow. The app is then a download on that run's page (Artifacts).
+#
+# Only on request, never on push: in a private repository GitHub counts each macOS minute as ten
+# of the 2,000 free minutes a month. Tests and lints run before each push instead, not here.
 
 on:
-  push:
-  pull_request:
   workflow_dispatch:
 
 concurrency:
@@ -15,7 +16,7 @@ concurrency:
 jobs:
   macos:
     runs-on: macos-latest
-    timeout-minutes: 45
+    timeout-minutes: 20
 
     steps:
       - uses: actions/checkout@v7
@@ -23,14 +24,8 @@ jobs:
       - name: Rust toolchains
         run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
 
-      - name: Tests
-        run: cargo test --workspace --release
-
-      - name: Formatting
-        run: cargo fmt --check
-
-      - name: Lints
-        run: cargo clippy --workspace --all-targets -- -D warnings
+      # Keeps compiled dependencies between runs, so later builds take a few minutes, not ten.
+      - uses: Swatinem/rust-cache@v2
 
       - name: Build the app (universal)
         run: scripts/make-macos-app.sh --universal
@@ -44,52 +39,3 @@ jobs:
         with:
           name: Gill-Audio-macOS
           path: dist/Gill-Audio-macOS.zip
-
-  plugins-macos:
-    # The AG effect plugins (VST3 and AU, Apple Silicon and Intel): built, loaded in a host,
-    # checked by Apple's AU validator, and kept as a zip (Artifacts: AG-Plugins-macOS).
-    runs-on: macos-latest
-    timeout-minutes: 90
-
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Rust toolchains
-        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
-
-      - name: Configure (downloads JUCE)
-        run: cmake -S plugins -B plugins/build -DCMAKE_BUILD_TYPE=Release -DAG_COPY_PLUGINS=ON
-
-      - name: Build
-        run: cmake --build plugins/build --config Release --parallel
-
-      - name: Load each plugin in a host
-        run: |
-          for plugin in plugins/build/AG_*_artefacts/Release/VST3/*.vst3; do
-            plugins/build/AGTool_artefacts/Release/AGTool --host "$PWD/$plugin"
-          done
-
-      - name: Apple AU validation
-        run: |
-          killall -9 AudioComponentRegistrar 2>/dev/null || true
-          for code in AgEq AgCm AgLm AgSt AgDl AgCh AgRv AgCv; do
-            auval -v aufx $code AgAu | tail -n 3
-          done
-
-      - name: Screenshots of every window
-        run: plugins/build/AGTool_artefacts/Release/AGTool --snapshot dist/screenshots 2
-
-      - name: Package
-        run: |
-          stage=dist/AG-Plugins-macOS
-          mkdir -p "$stage"
-          for bundle in plugins/build/AG_*_artefacts/Release/VST3/*.vst3 plugins/build/AG_*_artefacts/Release/AU/*.component; do
-            ditto "$bundle" "$stage/$(basename "$bundle")"
-            codesign --force --deep --sign - "$stage/$(basename "$bundle")"
-          done
-          cp -R dist/screenshots "$stage/"
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: AG-Plugins-macOS
-          path: dist/AG-Plugins-macOS
