@@ -5,8 +5,10 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::Arc;
 
-use gill_engine::engine::{self, Command, STEPS_PER_BAR};
-use gill_engine::{Engine, EngineHandle, SampleData};
+use std::cell::RefCell;
+
+use gill_engine::engine::{self, Command, MAX_STEPS, PlayMode, STEPS_PER_BAR};
+use gill_engine::{Clip, ClipSource, Engine, EngineHandle, Pattern, SampleData, Song};
 
 // Counts allocations and frees made on a thread while it is being watched.
 struct CountingAllocator;
@@ -74,7 +76,36 @@ fn noise(frames: usize) -> Arc<SampleData> {
 fn setup(tempo: f64) -> (EngineHandle, Engine) {
     let (mut handle, engine) = engine::new(RATE);
     handle.send(Command::SetTempo(tempo));
+    PATTERN.with(|p| *p.borrow_mut() = Pattern::new(STEPS_PER_BAR));
     (handle, engine)
+}
+
+thread_local! {
+    /// The pattern the test is building (each test runs on its own thread).
+    static PATTERN: RefCell<Pattern> = RefCell::new(Pattern::new(STEPS_PER_BAR));
+}
+
+/// Switches a step and sends the engine the one-pattern song that results.
+fn set_step(handle: &mut EngineHandle, channel: usize, step: usize, on: bool) {
+    PATTERN.with(|p| {
+        let mut pattern = p.borrow_mut();
+
+        if pattern.steps.len() <= channel {
+            pattern.steps.resize(channel + 1, [false; MAX_STEPS]);
+        }
+
+        pattern.steps[channel][step] = on;
+        handle.send(Command::SetSong(Arc::new(Song { patterns: vec![pattern.clone()], ..Song::default() })));
+    });
+}
+
+/// Takes a channel's row out of the pattern (as the UI does when a channel is removed).
+fn remove_row(handle: &mut EngineHandle, channel: usize) {
+    PATTERN.with(|p| {
+        let mut pattern = p.borrow_mut();
+        pattern.steps.remove(channel);
+        handle.send(Command::SetSong(Arc::new(Song { patterns: vec![pattern.clone()], ..Song::default() })));
+    });
 }
 
 /// Renders `frames` frames of stereo in blocks of `block`, returning the left side.
@@ -104,7 +135,7 @@ fn steps_land_on_their_exact_frames() {
     handle.send(Command::SetSample { channel: 0, sample: Some(impulse()) });
 
     for step in [0, 4, 8, 12] {
-        handle.send(Command::SetStep { channel: 0, step, on: true });
+        set_step(&mut handle, 0, step, true);
     }
 
     handle.send(Command::Play);
@@ -120,7 +151,7 @@ fn odd_tempos_stay_sample_accurate() {
     handle.send(Command::SetSample { channel: 0, sample: Some(impulse()) });
 
     for step in 0..STEPS_PER_BAR {
-        handle.send(Command::SetStep { channel: 0, step, on: true });
+        set_step(&mut handle, 0, step, true);
     }
 
     handle.send(Command::Play);
@@ -140,11 +171,11 @@ fn output_does_not_depend_on_block_size() {
         handle.send(Command::SetMetronome(true));
 
         for step in [0, 3, 6, 10, 13] {
-            handle.send(Command::SetStep { channel: 0, step, on: true });
+            set_step(&mut handle, 0, step, true);
         }
 
         for step in [2, 7, 11] {
-            handle.send(Command::SetStep { channel: 1, step, on: true });
+            set_step(&mut handle, 1, step, true);
         }
 
         handle.send(Command::Play);
@@ -165,7 +196,7 @@ fn tempo_change_keeps_the_musical_position() {
     handle.send(Command::SetSample { channel: 0, sample: Some(impulse()) });
 
     for step in 0..STEPS_PER_BAR {
-        handle.send(Command::SetStep { channel: 0, step, on: true });
+        set_step(&mut handle, 0, step, true);
     }
 
     handle.send(Command::Play);
@@ -180,7 +211,7 @@ fn tempo_change_keeps_the_musical_position() {
 fn stop_fades_out_and_stops_triggering() {
     let (mut handle, mut engine) = setup(120.0);
     handle.send(Command::SetSample { channel: 0, sample: Some(noise(100_000)) });
-    handle.send(Command::SetStep { channel: 0, step: 0, on: true });
+    set_step(&mut handle, 0, 0, true);
     handle.send(Command::Play);
     render(&mut engine, 10_000, 256);
     assert!(engine_is_playing(&handle));
@@ -202,8 +233,8 @@ fn mute_and_pan() {
     let (mut handle, mut engine) = setup(120.0);
     handle.send(Command::SetSample { channel: 0, sample: Some(impulse()) });
     handle.send(Command::SetSample { channel: 1, sample: Some(impulse()) });
-    handle.send(Command::SetStep { channel: 0, step: 0, on: true });
-    handle.send(Command::SetStep { channel: 1, step: 4, on: true });
+    set_step(&mut handle, 0, 0, true);
+    set_step(&mut handle, 1, 4, true);
     handle.send(Command::SetChannelMute { channel: 0, muted: true });
     handle.send(Command::SetChannelPan { channel: 1, pan: 1.0 });
     handle.send(Command::Play);
@@ -233,8 +264,8 @@ fn audio_thread_never_allocates_or_frees() {
     handle.send(Command::SetMetronome(true));
 
     for step in 0..STEPS_PER_BAR {
-        handle.send(Command::SetStep { channel: 0, step, on: true });
-        handle.send(Command::SetStep { channel: 1, step, on: step % 2 == 0 });
+        set_step(&mut handle, 0, step, true);
+        set_step(&mut handle, 1, step, step % 2 == 0);
     }
 
     handle.send(Command::Play);
@@ -296,10 +327,11 @@ fn removing_a_channel_moves_the_rest_up() {
         let level = 0.25 * (channel + 1) as f32;
         let sample = Arc::new(SampleData::from_channels("hit", vec![level], vec![level]));
         handle.send(Command::SetSample { channel, sample: Some(sample) });
-        handle.send(Command::SetStep { channel, step: channel, on: true });
+        set_step(&mut handle, channel, channel, true);
     }
 
     handle.send(Command::RemoveChannel { channel: 1 });
+    remove_row(&mut handle, 1);
     handle.send(Command::Play);
     let out = render(&mut engine, 16_000, 512);
 
@@ -307,4 +339,114 @@ fn removing_a_channel_moves_the_rest_up() {
     assert_eq!(hits(&out), vec![0, 12_000]);
     assert!((out[12_000] - 0.75 * 0.8).abs() < 1e-6);
     handle.collect_garbage();
+}
+
+// --- Songs: patterns and audio clips on the playlist -------------------------------------------
+
+/// A one-hit pattern (step 0 on channel 0) and a song built from clips.
+fn song(clips: Vec<Clip>, muted_tracks: Vec<bool>) -> Arc<Song> {
+    let mut pattern = Pattern::new(STEPS_PER_BAR);
+    pattern.steps = vec![[false; MAX_STEPS]];
+    pattern.steps[0][0] = true;
+    Arc::new(Song { patterns: vec![pattern], clips, muted_tracks })
+}
+
+fn pattern_clip(track: usize, start: u64, length: u64) -> Clip {
+    Clip { track, start, length, offset: 0, source: ClipSource::Pattern(0) }
+}
+
+#[test]
+fn song_mode_plays_the_arrangement_and_loops() {
+    // 120 BPM: a step is 6000 frames, a bar 96000. Clips on bars 1 and 3; nothing on bar 2.
+    let (mut handle, mut engine) = setup(120.0);
+    handle.send(Command::SetSample { channel: 0, sample: Some(impulse()) });
+    handle.send(Command::SetSong(song(vec![pattern_clip(0, 0, 16), pattern_clip(1, 32, 16)], vec![])));
+    handle.send(Command::SetMode(PlayMode::Song));
+    handle.send(Command::Play);
+    let out = render(&mut engine, 4 * 96_000, 512);
+    // The song is three bars long, so it loops back to the start at bar 4.
+    assert_eq!(hits(&out), vec![0, 2 * 96_000, 3 * 96_000]);
+}
+
+#[test]
+fn audio_clips_start_on_time_and_stop_at_their_end() {
+    // A long steady sample on the playlist from step 4, cut to 2 steps (12000 frames).
+    let (mut handle, mut engine) = setup(120.0);
+    let tone = Arc::new(SampleData::from_channels("tone", vec![0.5; 96_000], vec![0.5; 96_000]));
+    let clip = Clip { track: 0, start: 4, length: 2, offset: 0, source: ClipSource::Audio(tone) };
+    handle.send(Command::SetSong(song(vec![clip], vec![])));
+    handle.send(Command::SetMode(PlayMode::Song));
+    handle.send(Command::Play);
+    let out = render(&mut engine, 60_000, 512);
+    let first = out.iter().position(|v| v.abs() > 1e-6).unwrap();
+    assert_eq!(first, 24_000, "starts on step 4 exactly");
+    assert!((out[30_000] - 0.5).abs() < 1e-6, "at its own level");
+    assert!(out[36_000 + 400..].iter().all(|v| *v == 0.0), "silent after a short fade at the clip's end");
+}
+
+#[test]
+fn playing_from_inside_an_audio_clip_starts_from_its_middle() {
+    // A ramp sample (its value is its frame number / 1e6), clip at step 0; play from step 3.
+    let (mut handle, mut engine) = setup(120.0);
+    let ramp: Vec<f32> = (0..96_000).map(|i| i as f32 / 1e6).collect();
+    let sample = Arc::new(SampleData::from_channels("ramp", ramp.clone(), ramp));
+    let clip = Clip { track: 0, start: 0, length: 16, offset: 0, source: ClipSource::Audio(sample) };
+    handle.send(Command::SetSong(song(vec![clip], vec![])));
+    handle.send(Command::SetMode(PlayMode::Song));
+    handle.send(Command::SetPosition(3));
+    handle.send(Command::Play);
+    let out = render(&mut engine, 1000, 256);
+    assert!((out[0] - 18_000.0 / 1e6).abs() < 1e-6, "picks up 3 steps (18000 frames) in: {}", out[0] * 1e6);
+    assert_eq!(handle.shared.step(), 3);
+}
+
+#[test]
+fn muted_tracks_are_silent() {
+    let (mut handle, mut engine) = setup(120.0);
+    handle.send(Command::SetSample { channel: 0, sample: Some(impulse()) });
+    handle.send(Command::SetSong(song(vec![pattern_clip(0, 0, 16), pattern_clip(1, 16, 16)], vec![false, true])));
+    handle.send(Command::SetMode(PlayMode::Song));
+    handle.send(Command::Play);
+    assert_eq!(hits(&render(&mut engine, 2 * 96_000, 512)), vec![0]);
+}
+
+#[test]
+fn pattern_clips_repeat_their_pattern() {
+    // A two-bar clip of a one-bar pattern plays it twice.
+    let (mut handle, mut engine) = setup(120.0);
+    handle.send(Command::SetSample { channel: 0, sample: Some(impulse()) });
+    handle.send(Command::SetSong(song(vec![pattern_clip(0, 0, 32)], vec![])));
+    handle.send(Command::SetMode(PlayMode::Song));
+    handle.send(Command::Play);
+    assert_eq!(hits(&render(&mut engine, 2 * 96_000, 512)), vec![0, 96_000]);
+}
+
+#[test]
+fn editing_the_song_while_playing_allocates_nothing_on_the_audio_thread() {
+    let (mut handle, mut engine) = setup(140.0);
+    handle.send(Command::SetSample { channel: 0, sample: Some(noise(4000)) });
+    let tone = Arc::new(SampleData::from_channels("tone", vec![0.2; 48_000], vec![0.2; 48_000]));
+    let make = |n: u64| {
+        let mut clips: Vec<Clip> = (0..n).map(|k| pattern_clip(k as usize % 3, k * 4, 4)).collect();
+        clips.push(Clip { track: 5, start: 2, length: 30, offset: 0, source: ClipSource::Audio(tone.clone()) });
+        song(clips, vec![])
+    };
+    handle.send(Command::SetSong(make(8)));
+    handle.send(Command::SetMode(PlayMode::Song));
+    handle.send(Command::Play);
+    let mut buffer = vec![0.0f32; 2 * 512];
+    let mut events = 0;
+
+    for round in 0..60 {
+        let next = make(8 + round % 5); // built here, on the "UI" side
+        handle.send(Command::SetSong(next));
+        events += allocations_during(|| {
+            for _ in 0..4 {
+                engine.process(&mut buffer, 2);
+            }
+        });
+        handle.collect_garbage();
+    }
+
+    assert_eq!(events, 0, "the audio thread allocated or freed memory");
 }

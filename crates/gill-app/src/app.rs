@@ -1,54 +1,55 @@
-//! The main window: transport bar on top, the channel rack (step sequencer) below.
+//! The main window: the transport bar on top, then the playlist or the channel rack.
 
+mod playlist;
+mod rack;
+
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
-use gill_engine::engine::{MAX_CHANNELS, MAX_STEPS, MAX_TEMPO, MIN_TEMPO, STEPS_PER_BAR, STEPS_PER_BEAT};
+use eframe::egui::{self, Align2, CornerRadius, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
+use gill_engine::engine::{MAX_CHANNELS, MAX_TEMPO, MIN_TEMPO, PlayMode, STEPS_PER_BAR, STEPS_PER_BEAT};
 use gill_engine::{Command, SampleData};
 
 use crate::audio::Output;
+use crate::project::{ChannelUi, ClipKind, ClipUi, DEFAULT_GAIN, Project};
 use crate::theme::{self, *};
+use crate::widgets::{caption, chip};
 
-const DEFAULT_GAIN: f32 = 0.8;
 const AUDIO_EXTENSIONS: &[&str] = &["wav", "aif", "aiff", "flac", "mp3", "ogg", "m4a", "caf"];
 
-struct ChannelUi {
-    name: String,
-    sample: Arc<SampleData>,
-    steps: [bool; MAX_STEPS],
-    gain: f32,
-    pan: f32,
-    muted: bool,
-    /// What the activity light shows, falling back slowly after each hit.
-    level: f32,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum View {
+    Playlist,
+    Rack,
+}
+
+/// Where a file being loaded is going.
+#[derive(Clone, Copy)]
+enum Destination {
+    /// A new channel, or in place of this channel's sample.
+    Channel(Option<usize>),
+    /// An audio clip on the playlist.
+    Clip { track: usize, start: u64 },
 }
 
 enum Loaded {
-    Sample { replace: Option<usize>, sample: SampleData },
+    Sample { destination: Destination, sample: SampleData },
     Failed { file: String, error: String },
-}
-
-/// Something the user did in the rack, applied once drawing is done.
-enum Action {
-    Preview(usize),
-    ToggleMute(usize),
-    SetStep(usize, usize, bool),
-    SetGain(usize, f32),
-    SetPan(usize, f32),
-    Replace(usize),
-    Remove(usize),
 }
 
 pub struct GillApp {
     output: Output,
-    channels: Vec<ChannelUi>,
+    project: Project,
     tempo: f64,
     metronome: bool,
-    pattern_length: usize,
     playing: bool,
+    mode: PlayMode,
+    view: View,
+    /// Where song playback starts (the marker on the playlist's ruler), in steps.
+    position: u64,
     loaded_tx: Sender<Loaded>,
     loaded_rx: Receiver<Loaded>,
     loading: usize,
@@ -56,6 +57,11 @@ pub struct GillApp {
     cpu: f32,
     /// While the mouse is held on the step grid: whether steps it passes over are switched on or off.
     painting: Option<bool>,
+    playlist: playlist::PlaylistState,
+    /// The project changed: send the engine the new song at the end of the frame.
+    song_dirty: bool,
+    /// Waveform outlines of the samples on the playlist, by sample.
+    overviews: HashMap<usize, Arc<Vec<f32>>>,
 }
 
 impl GillApp {
@@ -64,17 +70,22 @@ impl GillApp {
         let (loaded_tx, loaded_rx) = channel();
         let mut app = Self {
             output: Output::open(),
-            channels: Vec::new(),
+            project: Project::new(),
             tempo: 140.0,
             metronome: false,
-            pattern_length: STEPS_PER_BAR,
             playing: false,
+            mode: PlayMode::Pattern(0),
+            view: View::Rack,
+            position: 0,
             loaded_tx,
             loaded_rx,
             loading: 0,
             message: None,
             cpu: 0.0,
             painting: None,
+            playlist: playlist::PlaylistState::default(),
+            song_dirty: true,
+            overviews: HashMap::new(),
         };
 
         app.send(Command::SetTempo(app.tempo));
@@ -87,7 +98,7 @@ impl GillApp {
         let files: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).filter(|p| p.is_file()).collect();
 
         if !files.is_empty() {
-            app.load_files(files, None, &cc.egui_ctx);
+            app.load_files(files, Destination::Channel(None), &cc.egui_ctx);
         }
 
         app
@@ -108,14 +119,45 @@ impl GillApp {
         self.send(if self.playing { Command::Play } else { Command::Stop });
     }
 
+    fn set_mode(&mut self, mode: PlayMode) {
+        if mode != self.mode {
+            self.mode = mode;
+            self.send(Command::SetMode(mode));
+        }
+    }
+
+    /// Shows a pattern in the rack (and plays it, in pattern mode).
+    fn select_pattern(&mut self, index: usize) {
+        self.project.current_pattern = index.min(self.project.patterns.len() - 1);
+
+        if let PlayMode::Pattern(_) = self.mode {
+            self.set_mode(PlayMode::Pattern(self.project.current_pattern));
+        }
+
+        self.playlist.brush = Some(ClipKind::Pattern(self.project.current_pattern));
+    }
+
+    fn set_position(&mut self, step: u64) {
+        self.position = step;
+        self.send(Command::SetPosition(step));
+    }
+
+    fn sample_rate(&self) -> f64 {
+        self.output.handle.shared.sample_rate as f64
+    }
+
     /// Decodes files on a background thread; the results arrive through `loaded_rx`.
-    fn load_files(&mut self, files: Vec<PathBuf>, replace: Option<usize>, ctx: &egui::Context) {
-        let free = MAX_CHANNELS.saturating_sub(self.channels.len() + self.loading);
-        let files: Vec<PathBuf> =
-            if replace.is_some() { files.into_iter().take(1).collect() } else { files.into_iter().take(free).collect() };
+    fn load_files(&mut self, files: Vec<PathBuf>, destination: Destination, ctx: &egui::Context) {
+        let files: Vec<PathBuf> = match destination {
+            Destination::Channel(Some(_)) => files.into_iter().take(1).collect(),
+            Destination::Channel(None) => {
+                files.into_iter().take(MAX_CHANNELS.saturating_sub(self.project.channels.len() + self.loading)).collect()
+            }
+            Destination::Clip { .. } => files,
+        };
 
         if files.is_empty() {
-            if replace.is_none() {
+            if let Destination::Channel(None) = destination {
                 self.say(format!("The rack is full ({MAX_CHANNELS} channels)."));
             }
             return;
@@ -127,10 +169,15 @@ impl GillApp {
         let ctx = ctx.clone();
 
         std::thread::spawn(move || {
-            for path in files {
+            for (k, path) in files.into_iter().enumerate() {
                 let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                // Several files dropped on the playlist go on the tracks below one another.
+                let destination = match destination {
+                    Destination::Clip { track, start } => Destination::Clip { track: track + k, start },
+                    other => other,
+                };
                 let result = match gill_engine::load_sample(&path, rate) {
-                    Ok(sample) => Loaded::Sample { replace, sample },
+                    Ok(sample) => Loaded::Sample { destination, sample },
                     Err(e) => Loaded::Failed { file, error: e.to_string() },
                 };
 
@@ -148,7 +195,7 @@ impl GillApp {
         let files = if replace.is_some() { dialog.pick_file().map(|f| vec![f]) } else { dialog.pick_files() };
 
         if let Some(files) = files {
-            self.load_files(files, replace, ctx);
+            self.load_files(files, Destination::Channel(replace), ctx);
         }
     }
 
@@ -157,21 +204,20 @@ impl GillApp {
             self.loading = self.loading.saturating_sub(1);
 
             match loaded {
-                Loaded::Sample { replace, sample } => {
+                Loaded::Sample { destination, sample } => {
                     let sample = Arc::new(sample);
 
-                    match replace {
-                        Some(index) if index < self.channels.len() => {
-                            self.channels[index].name = sample.name.clone();
-                            self.channels[index].sample = sample.clone();
+                    match destination {
+                        Destination::Channel(Some(index)) if index < self.project.channels.len() => {
+                            self.project.channels[index].name = sample.name.clone();
+                            self.project.channels[index].sample = sample.clone();
                             self.send(Command::SetSample { channel: index, sample: Some(sample) });
                         }
-                        _ if self.channels.len() < MAX_CHANNELS => {
-                            let index = self.channels.len();
-                            self.channels.push(ChannelUi {
+                        Destination::Channel(_) if self.project.channels.len() < MAX_CHANNELS => {
+                            let index = self.project.channels.len();
+                            self.project.add_channel(ChannelUi {
                                 name: sample.name.clone(),
                                 sample: sample.clone(),
-                                steps: [false; MAX_STEPS],
                                 gain: DEFAULT_GAIN,
                                 pan: 0.0,
                                 muted: false,
@@ -181,8 +227,18 @@ impl GillApp {
                             self.send(Command::SetChannelGain { channel: index, gain: DEFAULT_GAIN });
                             self.send(Command::SetChannelPan { channel: index, pan: 0.0 });
                             self.send(Command::SetChannelMute { channel: index, muted: false });
+                            self.song_dirty = true;
                         }
-                        _ => {}
+                        Destination::Clip { track, start } => {
+                            while track >= self.project.tracks.len() && self.project.add_track() {}
+                            let kind = ClipKind::Audio(sample);
+                            let length = self.project.natural_length(&kind, self.tempo, self.sample_rate());
+                            let track = track.min(self.project.tracks.len() - 1);
+                            self.playlist.brush = Some(kind.clone());
+                            self.project.clips.push(ClipUi { track, start, length, offset: 0, kind });
+                            self.song_dirty = true;
+                        }
+                        Destination::Channel(_) => {}
                     }
                 }
                 Loaded::Failed { file, error } => self.say(format!("Couldn't load {file}: {error}")),
@@ -190,32 +246,25 @@ impl GillApp {
         }
     }
 
-    fn apply(&mut self, action: Action, ctx: &egui::Context) {
-        match action {
-            Action::Preview(i) => self.send(Command::Preview { channel: i }),
-            Action::ToggleMute(i) => {
-                let muted = !self.channels[i].muted;
-                self.channels[i].muted = muted;
-                self.send(Command::SetChannelMute { channel: i, muted });
-            }
-            Action::SetStep(i, step, on) => {
-                self.channels[i].steps[step] = on;
-                self.send(Command::SetStep { channel: i, step, on });
-            }
-            Action::SetGain(i, gain) => {
-                self.channels[i].gain = gain;
-                self.send(Command::SetChannelGain { channel: i, gain });
-            }
-            Action::SetPan(i, pan) => {
-                self.channels[i].pan = pan;
-                self.send(Command::SetChannelPan { channel: i, pan });
-            }
-            Action::Replace(i) => self.pick_files(Some(i), ctx),
-            Action::Remove(i) => {
-                self.channels.remove(i);
-                self.send(Command::RemoveChannel { channel: i });
-            }
-        }
+    /// The outline of a sample's waveform (peaks, 0..1), worked out once per sample.
+    fn overview(&mut self, sample: &Arc<SampleData>) -> Arc<Vec<f32>> {
+        let key = Arc::as_ptr(sample) as usize;
+
+        self.overviews
+            .entry(key)
+            .or_insert_with(|| {
+                const POINTS: usize = 2048;
+                let frames = sample.frames().max(1);
+                Arc::new(
+                    (0..POINTS)
+                        .map(|k| {
+                            let (start, end) = (k * frames / POINTS, ((k + 1) * frames / POINTS).max(k * frames / POINTS + 1).min(frames));
+                            (start..end).map(|i| sample.left[i].abs().max(sample.right[i].abs())).fold(0.0f32, f32::max).min(1.0)
+                        })
+                        .collect(),
+                )
+            })
+            .clone()
     }
 }
 
@@ -230,24 +279,49 @@ impl eframe::App for GillApp {
             self.say("The audio output stopped. Restart Gill Audio to reconnect.".into());
         }
 
-        // Keyboard: Space plays and stops (unless typing in a field). Taken before any control sees
-        // it, so a step or button that was clicked last doesn't also react to it.
-        if !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space)) {
-            self.toggle_play();
+        // Keyboard, as in FL Studio: Space plays and stops, L switches pattern/song, F5 the
+        // playlist, F6 the channel rack. Taken before any control sees them (unless typing).
+        if !ctx.egui_wants_keyboard_input() {
+            let key = |key| ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
+
+            if key(egui::Key::Space) {
+                self.toggle_play();
+            }
+
+            if key(egui::Key::L) {
+                let mode = if self.mode == PlayMode::Song { PlayMode::Pattern(self.project.current_pattern) } else { PlayMode::Song };
+                self.set_mode(mode);
+            }
+
+            if key(egui::Key::F5) {
+                self.view = View::Playlist;
+            }
+
+            if key(egui::Key::F6) {
+                self.view = View::Rack;
+            }
         }
 
-        // Files dropped anywhere on the window become new channels.
-        let dropped: Vec<PathBuf> =
-            ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
+        // Files dropped on the playlist become audio clips there; anywhere else, new channels.
+        let (dropped, drop_point) = ctx.input(|i| {
+            (
+                i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect::<Vec<_>>(),
+                i.pointer.hover_pos(),
+            )
+        });
 
         if !dropped.is_empty() {
-            self.load_files(dropped, None, &ctx);
+            let destination = match (self.view, drop_point.and_then(|p| self.playlist.cell_at(p))) {
+                (View::Playlist, Some((track, step))) => Destination::Clip { track, start: self.playlist.snap_down(step) },
+                _ => Destination::Channel(None),
+            };
+            self.load_files(dropped, destination, &ctx);
         }
 
         let load = self.output.handle.shared.take_load();
         self.cpu = load.max(self.cpu * 0.93);
 
-        for (i, channel) in self.channels.iter_mut().enumerate() {
+        for (i, channel) in self.project.channels.iter_mut().enumerate() {
             let peak = self.output.handle.shared.take_channel_peak(i);
             channel.level = peak.min(1.0).max(channel.level * 0.85);
         }
@@ -262,19 +336,24 @@ impl eframe::App for GillApp {
             .frame(egui::Frame::new().fill(BACKGROUND).inner_margin(egui::Margin::symmetric(20, 0)))
             .show(ui, |ui| self.status_bar(ui));
 
-        let mut actions = Vec::new();
-        egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(BACKGROUND).inner_margin(egui::Margin::symmetric(20, 16)))
-            .show(ui, |ui| self.channel_rack(ui, &mut actions));
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(BACKGROUND).inner_margin(egui::Margin::symmetric(20, 16))).show(
+            ui,
+            |ui| match self.view {
+                View::Rack => self.channel_rack(ui),
+                View::Playlist => self.playlist_view(ui),
+            },
+        );
 
-        for action in actions {
-            self.apply(action, &ctx);
+        if self.song_dirty {
+            self.song_dirty = false;
+            let song = Arc::new(self.project.song());
+            self.send(Command::SetSong(song));
         }
 
-        // Full frame rate only while something moves (the playhead, the lights, loading); otherwise
-        // once a second, enough for the CPU meter and messages, so an idle window costs next to nothing.
-        // (Mouse and keyboard input still redraw at once.)
-        let lights_on = self.channels.iter().any(|c| c.level > 0.01);
+        // Full frame rate only while something moves (the playhead, the lights, loading, a drag);
+        // otherwise once a second, enough for the CPU meter and messages, so an idle window costs
+        // next to nothing. (Mouse and keyboard input still redraw at once.)
+        let lights_on = self.project.channels.iter().any(|c| c.level > 0.01);
 
         if self.playing || lights_on || self.loading > 0 {
             ctx.request_repaint_after(Duration::from_millis(16));
@@ -297,36 +376,40 @@ impl GillApp {
             // Wordmark.
             let galley = {
                 let mut job = egui::text::LayoutJob::default();
-                job.append(
-                    "GILL",
-                    0.0,
-                    egui::TextFormat { font_id: sans_semibold(17.0), color: ACCENT, extra_letter_spacing: 2.0, ..Default::default() },
-                );
-                job.append(
-                    " AUDIO",
-                    0.0,
-                    egui::TextFormat { font_id: sans_semibold(17.0), color: TEXT, extra_letter_spacing: 2.0, ..Default::default() },
-                );
+                let format =
+                    |color| egui::TextFormat { font_id: sans_semibold(17.0), color, extra_letter_spacing: 2.0, ..Default::default() };
+                job.append("GILL", 0.0, format(ACCENT));
+                job.append(" AUDIO", 0.0, format(TEXT));
                 ui.fonts_mut(|f| f.layout_job(job))
             };
             let (wordmark, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
             painter.galley(wordmark.min, galley, TEXT);
-            ui.add_space(28.0);
+            ui.add_space(22.0);
+
+            // Pattern or song.
+            let song = self.mode == PlayMode::Song;
+
+            if chip(ui, "PAT", !song).on_hover_text("Play the pattern on repeat (L)").clicked() {
+                self.set_mode(PlayMode::Pattern(self.project.current_pattern));
+            }
+
+            if chip(ui, "SONG", song).on_hover_text("Play the playlist (L)").clicked() {
+                self.set_mode(PlayMode::Song);
+            }
+
+            ui.add_space(8.0);
 
             // Play / stop.
             let (button, response) = ui.allocate_exact_size(vec2(44.0, 34.0), Sense::click());
             let hovered = response.hovered();
-            painter.rect_filled(
-                button,
-                CornerRadius::same(RADIUS),
-                if self.playing {
-                    ACCENT_DEEP
-                } else if hovered {
-                    RAISED
-                } else {
-                    PANEL
-                },
-            );
+            let fill = if self.playing {
+                ACCENT_DEEP
+            } else if hovered {
+                RAISED
+            } else {
+                PANEL
+            };
+            painter.rect_filled(button, CornerRadius::same(RADIUS), fill);
             painter.rect_stroke(
                 button,
                 CornerRadius::same(RADIUS),
@@ -346,13 +429,13 @@ impl GillApp {
                 self.toggle_play();
             }
 
-            ui.add_space(16.0);
+            ui.add_space(14.0);
 
             // Tempo.
             caption(ui, "BPM");
             let mut tempo = self.tempo;
             let drag =
-                ui.add_sized(vec2(78.0, 34.0), egui::DragValue::new(&mut tempo).range(MIN_TEMPO..=MAX_TEMPO).speed(0.25).fixed_decimals(1));
+                ui.add_sized(vec2(72.0, 34.0), egui::DragValue::new(&mut tempo).range(MIN_TEMPO..=MAX_TEMPO).speed(0.25).fixed_decimals(1));
 
             if drag.double_clicked() {
                 tempo = 140.0;
@@ -364,18 +447,23 @@ impl GillApp {
             }
 
             drag.on_hover_text("Drag up or down, or double-click to type. Double-click resets to 140.");
-            ui.add_space(12.0);
+            ui.add_space(8.0);
 
-            // Metronome.
             if chip(ui, "CLICK", self.metronome).on_hover_text("Metronome").clicked() {
                 self.metronome = !self.metronome;
                 self.send(Command::SetMetronome(self.metronome));
             }
 
-            ui.add_space(16.0);
+            ui.add_space(14.0);
 
-            // Position: bar and beat of the step playing.
-            let step = if self.playing { self.output.handle.shared.step() } else { 0 };
+            // Position: bar, beat and step.
+            let step = if self.playing {
+                self.output.handle.shared.step()
+            } else if song {
+                self.position as usize
+            } else {
+                0
+            };
             let position =
                 format!("{}.{}.{}", step / STEPS_PER_BAR + 1, (step % STEPS_PER_BAR) / STEPS_PER_BEAT + 1, step % STEPS_PER_BEAT + 1);
             let (pos_rect, _) = ui.allocate_exact_size(vec2(84.0, 34.0), Sense::hover());
@@ -387,23 +475,47 @@ impl GillApp {
                 mono_bold(15.0),
                 if self.playing { ACCENT_BRIGHT } else { TEXT_DIM },
             );
-            ui.add_space(16.0);
+            ui.add_space(14.0);
 
-            // Pattern length.
-            caption(ui, "PATTERN");
+            // The pattern being edited.
+            let mut selected = self.project.current_pattern;
+            let mut add = false;
+            egui::ComboBox::from_id_salt("pattern")
+                .width(130.0)
+                .selected_text(egui::RichText::new(&self.project.pattern().name).font(sans_medium(13.5)))
+                .show_ui(ui, |ui| {
+                    for (i, pattern) in self.project.patterns.iter().enumerate() {
+                        ui.selectable_value(&mut selected, i, &pattern.name);
+                    }
 
-            for (bars, label) in [(1, "1 BAR"), (2, "2 BARS"), (4, "4 BARS")] {
-                let steps = bars * STEPS_PER_BAR;
+                    ui.separator();
+                    add = ui.button("+ New pattern").clicked();
+                })
+                .response
+                .on_hover_text("The pattern the channel rack shows, and the one painted on the playlist");
 
-                if chip(ui, label, self.pattern_length == steps).clicked() && self.pattern_length != steps {
-                    self.pattern_length = steps;
-                    self.send(Command::SetPatternLength(steps));
-                }
+            if add {
+                let index = self.project.add_pattern();
+                self.song_dirty = true;
+                self.select_pattern(index);
+            } else if selected != self.project.current_pattern {
+                self.select_pattern(selected);
             }
 
-            // Right side: load and output.
+            ui.add_space(14.0);
+
+            // Views.
+            if chip(ui, "PLAYLIST", self.view == View::Playlist).on_hover_text("The arrangement (F5)").clicked() {
+                self.view = View::Playlist;
+            }
+
+            if chip(ui, "RACK", self.view == View::Rack).on_hover_text("The channel rack (F6)").clicked() {
+                self.view = View::Rack;
+            }
+
+            // Right side: load.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let (meter, _) = ui.allocate_exact_size(vec2(120.0, 34.0), Sense::hover());
+                let (meter, _) = ui.allocate_exact_size(vec2(96.0, 34.0), Sense::hover());
                 let bar = Rect::from_min_size(pos2(meter.left(), meter.center().y + 7.0), vec2(meter.width(), 3.0));
                 painter.rect_filled(bar, CornerRadius::same(1), LINE);
                 let used = self.cpu.clamp(0.0, 1.0);
@@ -434,12 +546,18 @@ impl GillApp {
             self.message = None;
         }
 
+        let hint = match self.view {
+            View::Rack => "Drop audio files to add channels · click a name to hear it · right-click for more",
+            View::Playlist => {
+                "Click to paint · drag to move · drag the end to resize · right-click to delete · drop audio files to add clips"
+            }
+        };
         let text = if self.loading > 0 {
             format!("Loading {} sample{}…", self.loading, if self.loading == 1 { "" } else { "s" })
         } else if let Some((message, _)) = &self.message {
             message.clone()
         } else {
-            "Drop audio files anywhere to add them · click a name to hear it · right-click for more".into()
+            hint.into()
         };
 
         let color = if self.message.is_some() && self.loading == 0 { WARNING } else { TEXT_FAINT };
@@ -448,314 +566,9 @@ impl GillApp {
         ui.painter().text(
             pos2(rect.right(), rect.center().y),
             Align2::RIGHT_CENTER,
-            format!("{} / {MAX_CHANNELS} channels · {}", self.channels.len(), self.output.description),
+            format!("{} channels · {} clips · {}", self.project.channels.len(), self.project.clips.len(), self.output.description),
             mono(10.5),
             output_color,
         );
     }
-}
-
-// ---------------------------------------------------------------------------------------------
-// Channel rack
-
-const ROW_HEIGHT: f32 = 34.0;
-const ROW_GAP: f32 = 6.0;
-const LIGHT_WIDTH: f32 = 18.0;
-const NAME_WIDTH: f32 = 168.0;
-const FADER_WIDTH: f32 = 64.0;
-const PAN_WIDTH: f32 = 44.0;
-const STEP_WIDTH: f32 = 24.0;
-const STEP_GAP: f32 = 3.0;
-const GROUP_GAP: f32 = 9.0;
-
-impl GillApp {
-    fn channel_rack(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(theme::caption("Channel rack")).font(mono(11.0)).color(TEXT_DIM));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("+ Add samples").on_hover_text("Choose audio files (WAV, AIFF, FLAC, MP3…)").clicked() {
-                    let ctx = ui.ctx().clone();
-                    self.pick_files(None, &ctx);
-                }
-            });
-        });
-        ui.add_space(10.0);
-
-        if self.channels.is_empty() {
-            let rect = ui.available_rect_before_wrap();
-            let painter = ui.painter();
-            painter.rect_stroke(rect.shrink(1.0), CornerRadius::same(10), Stroke::new(1.0, LINE), StrokeKind::Inside);
-            painter.text(rect.center() - vec2(0.0, 12.0), Align2::CENTER_CENTER, "Drop your samples here", sans_medium(18.0), TEXT_DIM);
-            painter.text(
-                rect.center() + vec2(0.0, 16.0),
-                Align2::CENTER_CENTER,
-                "kicks, snares, hats, 808s… or click + Add samples",
-                sans(13.5),
-                TEXT_FAINT,
-            );
-            return;
-        }
-
-        let playhead = if self.playing { Some(self.output.handle.shared.step()) } else { None };
-        let pointer_down = ui.input(|i| i.pointer.primary_down());
-
-        if !pointer_down {
-            self.painting = None;
-        }
-
-        egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
-            for index in 0..self.channels.len() {
-                self.channel_row(ui, index, playhead, actions);
-                ui.add_space(ROW_GAP);
-            }
-        });
-    }
-
-    fn channel_row(&mut self, ui: &mut egui::Ui, index: usize, playhead: Option<usize>, actions: &mut Vec<Action>) {
-        let steps = self.pattern_length;
-        let groups = steps.div_ceil(STEPS_PER_BEAT);
-        let grid_width = steps as f32 * (STEP_WIDTH + STEP_GAP) + (groups - 1) as f32 * (GROUP_GAP - STEP_GAP);
-        let width = LIGHT_WIDTH + 8.0 + NAME_WIDTH + 12.0 + FADER_WIDTH + 10.0 + PAN_WIDTH + 18.0 + grid_width;
-        let (row, _) = ui.allocate_exact_size(vec2(width, ROW_HEIGHT), Sense::hover());
-        let painter = ui.painter_at(row.expand(2.0));
-        let channel = &self.channels[index];
-        let mut x = row.left();
-
-        // Activity light: lights with each hit; click to mute.
-        let light = Rect::from_min_size(pos2(x, row.top()), vec2(LIGHT_WIDTH, ROW_HEIGHT));
-        let response = ui.interact(light, ui.scope_id().with(("light", index)), Sense::click());
-        let dot = Rect::from_center_size(light.center(), vec2(10.0, 10.0));
-        let lit = if channel.muted { TEXT_FAINT.gamma_multiply(0.5) } else { lerp_color(LINE_BRIGHT, ACCENT_BRIGHT, channel.level.sqrt()) };
-        painter.circle_filled(dot.center(), 5.0, lit);
-
-        if channel.muted {
-            painter.circle_stroke(dot.center(), 5.0, Stroke::new(1.0, TEXT_FAINT));
-        }
-
-        if response.on_hover_text(if channel.muted { "Muted: click to unmute" } else { "Click to mute" }).clicked() {
-            actions.push(Action::ToggleMute(index));
-        }
-
-        x += LIGHT_WIDTH + 8.0;
-
-        // Name: click to hear it; right-click for more.
-        let name_rect = Rect::from_min_size(pos2(x, row.top()), vec2(NAME_WIDTH, ROW_HEIGHT));
-        let response = ui.interact(name_rect, ui.scope_id().with(("name", index)), Sense::click());
-        let hovered = response.hovered();
-        painter.rect_filled(name_rect, CornerRadius::same(RADIUS), if hovered { RAISED } else { PANEL });
-        painter.rect_stroke(
-            name_rect,
-            CornerRadius::same(RADIUS),
-            Stroke::new(1.0, if hovered { LINE_BRIGHT.gamma_multiply(1.4) } else { LINE }),
-            StrokeKind::Inside,
-        );
-        let name = elide(&channel.name, 21);
-        painter.text(
-            pos2(name_rect.left() + 12.0, name_rect.center().y),
-            Align2::LEFT_CENTER,
-            name,
-            sans_medium(13.5),
-            if channel.muted { TEXT_DIM } else { TEXT },
-        );
-        painter.text(
-            pos2(name_rect.right() - 10.0, name_rect.center().y),
-            Align2::RIGHT_CENTER,
-            format!("{}", index + 1),
-            mono(10.0),
-            TEXT_FAINT,
-        );
-
-        if response.clicked() {
-            actions.push(Action::Preview(index));
-        }
-
-        let full_name = channel.name.clone();
-        response.on_hover_text(format!("{full_name}\nClick to hear it · right-click for more")).context_menu(|ui| {
-            if ui.button("Replace sample…").clicked() {
-                actions.push(Action::Replace(index));
-                ui.close();
-            }
-
-            if ui.button("Remove channel").clicked() {
-                actions.push(Action::Remove(index));
-                ui.close();
-            }
-        });
-
-        x += NAME_WIDTH + 12.0;
-
-        // Volume and pan.
-        let channel = &self.channels[index];
-        let fader = Rect::from_min_size(pos2(x, row.top()), vec2(FADER_WIDTH, ROW_HEIGHT));
-
-        if let Some(gain) =
-            mini_slider(ui, &painter, fader, ui.scope_id().with(("gain", index)), channel.gain, 0.0..=1.0, DEFAULT_GAIN, false, |v| {
-                format!("Volume {:.0}%", v * 100.0)
-            })
-        {
-            actions.push(Action::SetGain(index, gain));
-        }
-
-        x += FADER_WIDTH + 10.0;
-        let pan = Rect::from_min_size(pos2(x, row.top()), vec2(PAN_WIDTH, ROW_HEIGHT));
-
-        if let Some(value) =
-            mini_slider(ui, &painter, pan, ui.scope_id().with(("pan", index)), channel.pan, -1.0..=1.0, 0.0, true, pan_text)
-        {
-            actions.push(Action::SetPan(index, value));
-        }
-
-        x += PAN_WIDTH + 18.0;
-
-        // Steps, in groups of four (a beat), the first of each bar a shade lighter.
-        let pointer = ui.input(|i| i.pointer.interact_pos());
-        let pressed = ui.input(|i| i.pointer.primary_pressed());
-
-        for step in 0..steps {
-            if step > 0 && step % STEPS_PER_BEAT == 0 {
-                x += GROUP_GAP - STEP_GAP;
-            }
-
-            let rect = Rect::from_min_size(pos2(x, row.top()), vec2(STEP_WIDTH, ROW_HEIGHT));
-            let response = ui.interact(rect, ui.scope_id().with(("step", index, step)), Sense::click_and_drag());
-            let on = self.channels[index].steps[step];
-            let beat = (step / STEPS_PER_BEAT).is_multiple_of(2);
-            let current = playhead == Some(step);
-
-            let fill = if on {
-                if current { ACCENT_BRIGHT } else { ACCENT }
-            } else if response.hovered() {
-                RAISED
-            } else if beat {
-                PANEL
-            } else {
-                Color32::from_rgb(0x0f, 0x14, 0x1c)
-            };
-
-            painter.rect_filled(rect, CornerRadius::same(4), fill);
-
-            if current {
-                painter.rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.5, ACCENT_BRIGHT), StrokeKind::Inside);
-            } else if !on {
-                painter.rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, LINE), StrokeKind::Inside);
-            }
-
-            // Click a step to flip it; keep the button down and sweep to paint the same state.
-            if pressed && pointer.is_some_and(|p| rect.contains(p)) {
-                self.painting = Some(!on);
-                actions.push(Action::SetStep(index, step, !on));
-            } else if let (Some(state), Some(p)) = (self.painting, pointer)
-                && rect.contains(p)
-                && on != state
-            {
-                actions.push(Action::SetStep(index, step, state));
-            }
-
-            x += STEP_WIDTH + STEP_GAP;
-        }
-    }
-}
-
-/// A slim horizontal slider drawn as a bar: drag to change, double-click to reset.
-#[allow(clippy::too_many_arguments)]
-fn mini_slider(
-    ui: &mut egui::Ui,
-    painter: &egui::Painter,
-    rect: Rect,
-    id: egui::Id,
-    value: f32,
-    range: std::ops::RangeInclusive<f32>,
-    reset: f32,
-    bipolar: bool,
-    text: impl Fn(f32) -> String,
-) -> Option<f32> {
-    let response = ui.interact(rect, id, Sense::click_and_drag());
-    let (min, max) = (*range.start(), *range.end());
-    let span = max - min;
-    let mut changed = None;
-
-    if response.dragged() {
-        let fine = ui.input(|i| i.modifiers.shift);
-        let delta = response.drag_delta().x - response.drag_delta().y;
-        let new = (value + delta / rect.width() * span * if fine { 0.2 } else { 1.0 }).clamp(min, max);
-
-        if (new - value).abs() > f32::EPSILON {
-            changed = Some(new);
-        }
-    }
-
-    if response.double_clicked() {
-        changed = Some(reset);
-    }
-
-    let shown = changed.unwrap_or(value);
-    let active = response.hovered() || response.dragged();
-    let track = Rect::from_center_size(rect.center(), vec2(rect.width(), 4.0));
-    painter.rect_filled(track, CornerRadius::same(2), if active { LINE_BRIGHT } else { LINE });
-
-    let position = |v: f32| track.left() + (v - min) / span * track.width();
-    let from = if bipolar { position((min + max) * 0.5) } else { track.left() };
-    let to = position(shown);
-    painter.rect_filled(
-        Rect::from_x_y_ranges(from.min(to)..=from.max(to), track.y_range()),
-        CornerRadius::same(2),
-        if active { ACCENT_BRIGHT } else { ACCENT },
-    );
-
-    if bipolar {
-        painter.vline(position((min + max) * 0.5), track.y_range().expand(3.0), Stroke::new(1.0, TEXT_FAINT));
-    }
-
-    painter.circle_filled(Pos2::new(to, track.center().y), if active { 5.0 } else { 4.0 }, TEXT);
-    response.on_hover_text(format!("{}\nDrag to change · Shift for fine · double-click to reset", text(shown)));
-    changed
-}
-
-fn pan_text(pan: f32) -> String {
-    let percent = (pan * 100.0).round() as i32;
-
-    match percent {
-        0 => "Pan centre".into(),
-        p if p < 0 => format!("Pan {}% left", -p),
-        p => format!("Pan {p}% right"),
-    }
-}
-
-/// A small toggle with mono capitals, lit blue when on.
-fn chip(ui: &mut egui::Ui, label: &str, on: bool) -> egui::Response {
-    let font = mono_bold(10.5);
-    let text = theme::caption(label);
-    let galley = ui.fonts_mut(|f| f.layout_no_wrap(text, font, TEXT));
-    let size = vec2(galley.size().x + 20.0, 28.0);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    let painter = ui.painter();
-    let hovered = response.hovered();
-    painter.rect_filled(
-        rect,
-        CornerRadius::same(RADIUS),
-        if on {
-            ACCENT_DEEP
-        } else if hovered {
-            RAISED
-        } else {
-            PANEL
-        },
-    );
-    painter.rect_stroke(rect, CornerRadius::same(RADIUS), Stroke::new(1.0, if on { ACCENT } else { LINE_BRIGHT }), StrokeKind::Inside);
-    painter.galley(rect.center() - galley.size() * 0.5, galley, if on { ACCENT_BRIGHT } else { TEXT_DIM });
-    response
-}
-
-fn caption(ui: &mut egui::Ui, text: &str) {
-    ui.label(egui::RichText::new(theme::caption(text)).font(mono(10.5)).color(TEXT_DIM));
-}
-
-fn elide(text: &str, max: usize) -> String {
-    if text.chars().count() <= max { text.to_owned() } else { text.chars().take(max - 1).collect::<String>() + "…" }
-}
-
-fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
-    let t = t.clamp(0.0, 1.0);
-    let mix = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
-    Color32::from_rgb(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()))
 }

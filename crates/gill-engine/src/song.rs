@@ -1,0 +1,97 @@
+//! The arrangement: patterns (steps per channel) and clips on playlist tracks.
+//!
+//! The UI builds a [`Song`] and sends the whole thing to the engine after each edit (it's small);
+//! the engine swaps it in and hands the old one back to be freed on the UI side.
+
+use std::sync::Arc;
+
+use crate::engine::{MAX_STEPS, STEPS_PER_BAR};
+use crate::sample::SampleData;
+
+/// Playlist tracks to start with; more can be added.
+pub const DEFAULT_TRACKS: usize = 20;
+pub const MAX_TRACKS: usize = 125;
+
+/// One pattern: which steps each channel plays.
+#[derive(Clone, Debug)]
+pub struct Pattern {
+    /// In steps (16 a bar), up to [`MAX_STEPS`].
+    pub length: usize,
+    /// Per channel, in channel-rack order.
+    pub steps: Vec<[bool; MAX_STEPS]>,
+}
+
+impl Pattern {
+    pub fn new(length: usize) -> Self {
+        Self { length: length.clamp(1, MAX_STEPS), steps: Vec::new() }
+    }
+
+    pub fn is_on(&self, channel: usize, step: usize) -> bool {
+        self.steps.get(channel).is_some_and(|s| step < MAX_STEPS && s[step])
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum ClipSource {
+    /// Index into [`Song::patterns`].
+    Pattern(usize),
+    Audio(Arc<SampleData>),
+}
+
+/// Something placed on the playlist. Times are in steps (sixteenth notes).
+#[derive(Clone, Debug)]
+pub struct Clip {
+    pub track: usize,
+    pub start: u64,
+    pub length: u64,
+    /// Steps skipped at the clip's start (its left edge trimmed).
+    pub offset: u64,
+    pub source: ClipSource,
+}
+
+impl Clip {
+    pub fn end(&self) -> u64 {
+        self.start + self.length
+    }
+
+    pub fn covers(&self, step: u64) -> bool {
+        step >= self.start && step < self.end()
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Song {
+    pub patterns: Vec<Pattern>,
+    pub clips: Vec<Clip>,
+    pub muted_tracks: Vec<bool>,
+}
+
+impl Song {
+    pub fn is_track_muted(&self, track: usize) -> bool {
+        self.muted_tracks.get(track).copied().unwrap_or(false)
+    }
+
+    /// Where song playback loops: the end of the last clip, rounded up to a whole bar (at least one bar).
+    pub fn end(&self) -> u64 {
+        let last = self.clips.iter().map(Clip::end).max().unwrap_or(0);
+        last.div_ceil(STEPS_PER_BAR as u64).max(1) * STEPS_PER_BAR as u64
+    }
+
+    pub fn pattern_length(&self, index: usize) -> usize {
+        self.patterns.get(index).map_or(STEPS_PER_BAR, |p| p.length)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn song_end_rounds_up_to_a_bar() {
+        let mut song = Song::default();
+        assert_eq!(song.end(), 16);
+        song.clips.push(Clip { track: 0, start: 20, length: 7, offset: 0, source: ClipSource::Pattern(0) });
+        assert_eq!(song.end(), 32);
+        assert!(song.clips[0].covers(26) && !song.clips[0].covers(27));
+    }
+}

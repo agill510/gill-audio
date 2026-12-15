@@ -3,8 +3,9 @@
 A minimal DAW for recording and making beats. Fast and small, with its own set of effects and no
 third-party plugins: you bring your own samples. Written in Rust.
 
-**Status: early.** Working now: the transport, the metronome and the channel rack (a step sequencer
-playing your samples). The sound processing of eight effects is written and tested (below); their
+**Status: early.** Working now: the transport, the metronome, the channel rack (a step sequencer
+playing your samples, one pattern or many) and the playlist (patterns and audio clips arranged on
+tracks into a song). The sound processing of eight effects is written and tested (below); their
 windows, and the mixer they'll sit in, are next. Then: playlist, recording, piano roll, WAV/MP3
 export, and AG-Tune built in as a vocal tuner.
 
@@ -75,15 +76,24 @@ Once this is on GitHub, every push also builds the app there: **Actions** tab, t
 
 ## Using it
 
+Like FL Studio: make patterns in the channel rack, arrange them on the playlist.
+
 | | |
 | --- | --- |
-| **Add samples** | Drop audio files (WAV, AIFF, FLAC, MP3, OGG) anywhere on the window, or **+ Add samples**. Each becomes a channel. |
+| **Add samples** | Drop audio files on the channel rack, or **+ Add samples**. Each becomes a channel. |
 | **Steps** | Click a step to switch it on or off. Hold the button and sweep across steps to paint them. |
-| **Play / stop** | The play button, or **Space**. |
+| **Patterns** | The pattern picker in the top bar: choose one, or **+ New pattern**. The rack shows and edits the one chosen; 1, 2 or 4 bars each. |
+| **Playlist** | Click an empty spot to paint the brush (the pattern chosen, or the last clip clicked). Drag a clip to move it, drag its right end to resize it, right-click to delete it, double-click a pattern clip to edit it. |
+| **Audio clips** | Drop audio files on the playlist, or right-click a channel's name and choose **Paint on the playlist**. |
+| **Snap** | Clips snap to a step, a beat or a bar; hold Alt while dragging to place them freely. |
+| **Scroll and zoom** | Wheel: up and down. Shift+wheel: sideways. Ctrl+wheel (or pinch): zoom. |
+| **Song position** | Click or drag on the playlist's ruler to set where the song plays from. |
+| **Tracks** | 20 to start, **+ Track** for more (up to 125). The light mutes a track. |
+| **PAT / SONG** | Play the chosen pattern on repeat, or the whole playlist. |
+| **Keys** | Space: play/stop. L: pattern/song. F5: playlist. F6: channel rack. |
 | **BPM** | Drag up or down; double-click to type a tempo, or to reset it to 140. |
 | **Click** | The metronome. |
-| **Pattern** | 1, 2 or 4 bars (16, 32 or 64 steps). |
-| **Channel name** | Click to hear the sample. Right-click to replace it or remove the channel. |
+| **Channel name** | Click to hear the sample. Right-click to paint it on the playlist, replace it or remove the channel. |
 | **Light** | Lights up when the channel plays. Click it to mute the channel. |
 | **Volume / pan** | The two small bars after the name. Drag; hold Shift for fine moves; double-click to reset. |
 | **CPU** | How much of the audio time budget the engine uses (top right). |

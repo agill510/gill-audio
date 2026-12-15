@@ -2,7 +2,9 @@
 
 mod app;
 mod audio;
+mod project;
 mod theme;
+mod widgets;
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
