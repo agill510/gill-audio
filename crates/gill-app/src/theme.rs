@@ -1,4 +1,4 @@
-//! Gill Audio's look: black and blue, IBM Plex Sans for what you read, Plex Mono for captions.
+//! Gill Audio's look: black and blue, Manrope for what you read, JetBrains Mono for captions and numbers.
 //! The same palette as AG-Tune.
 
 use std::sync::Arc;
@@ -301,11 +301,11 @@ pub fn install(ctx: &egui::Context) {
         fonts.families.entry(family).or_default().insert(0, name.into());
     };
 
-    add("plex-sans", include_bytes!("../assets/fonts/IBMPlexSans-Regular.ttf"), FontFamily::Proportional);
-    add("plex-sans-medium", include_bytes!("../assets/fonts/IBMPlexSans-Medium.ttf"), medium());
-    add("plex-sans-semibold", include_bytes!("../assets/fonts/IBMPlexSans-SemiBold.ttf"), semibold());
-    add("plex-mono", include_bytes!("../assets/fonts/IBMPlexMono-Regular.ttf"), FontFamily::Monospace);
-    add("plex-mono-medium", include_bytes!("../assets/fonts/IBMPlexMono-Medium.ttf"), mono_medium());
+    add("manrope", include_bytes!("../assets/fonts/Manrope-Regular.ttf"), FontFamily::Proportional);
+    add("manrope-medium", include_bytes!("../assets/fonts/Manrope-Medium.ttf"), medium());
+    add("manrope-semibold", include_bytes!("../assets/fonts/Manrope-SemiBold.ttf"), semibold());
+    add("jetbrains-mono", include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf"), FontFamily::Monospace);
+    add("jetbrains-mono-medium", include_bytes!("../assets/fonts/JetBrainsMono-Medium.ttf"), mono_medium());
     ctx.set_fonts(fonts);
 
     apply_style(ctx);

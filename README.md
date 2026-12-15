@@ -151,5 +151,5 @@ cargo test --workspace
 
 ## License
 
-GNU AGPL v3 (see LICENSE). The interface fonts, IBM Plex Sans and IBM Plex Mono, are under the SIL
-Open Font License 1.1 (`crates/gill-app/assets/fonts`).
+GNU AGPL v3 (see LICENSE). The app's fonts, Manrope and JetBrains Mono, are under the SIL Open Font
+License 1.1 (`crates/gill-app/assets/fonts`); so are the plugins' IBM Plex fonts (`plugins/fonts`).
