@@ -67,6 +67,11 @@ The first build takes a few minutes; then Gill Audio is in Applications and open
 `--plugins` to build the AG plugins too (VST3 and AU, for FL Studio, Ableton and Reason; needs
 [CMake](https://cmake.org/download)).
 
+**To give it to a friend:** `scripts/make-dmg.sh` makes `dist/Gill-Audio-<version>.dmg` (for Apple
+Silicon and Intel Macs) and shows it in Finder. Send that file. It isn't signed with an Apple
+Developer ID, so the first time they open it, macOS asks them to allow it (System Settings >
+Privacy & Security > Open Anyway); a note in the disk image says how.
+
 **Update:** in GitHub Desktop, **Fetch origin** then **Pull origin**; then run
 `scripts/install-mac.sh` again (a minute or so after the first time).
 
