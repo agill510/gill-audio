@@ -37,6 +37,10 @@ pub(super) struct Visualizer {
     /// The top bar's waveform: lowest and highest sample of each screen frame.
     history: VecDeque<(f32, f32)>,
     pub open: bool,
+    /// Bring the window in front of the others next time it's drawn.
+    raise: bool,
+    /// When the waveform was last pressed, to spot a double-click.
+    last_press: f64,
     bands: [f32; BANDS],
     peak: f32,
     key: KeyState,
@@ -51,6 +55,8 @@ impl Default for Visualizer {
             latest: VecDeque::with_capacity(LATEST),
             history: VecDeque::with_capacity(HISTORY),
             open: false,
+            raise: false,
+            last_press: f64::NEG_INFINITY,
             bands: [0.0; BANDS],
             peak: 0.0,
             key: KeyState::NotYet,
@@ -166,8 +172,31 @@ impl GillApp {
 
         painter.hline(rect.x_range().shrink(2.0), middle, Stroke::new(1.0, line_bright().gamma_multiply(0.5)));
 
-        if response.double_clicked() {
-            self.visualizer.open = true;
+        // A double-click, counted from the presses themselves: egui's own check can miss one
+        // whose clicks arrive together (as they can while the app is idle).
+        let now = ui.input(|i| i.time);
+        let presses: Vec<Pos2> = ui.input(|i| {
+            i.events
+                .iter()
+                .filter_map(|e| match e {
+                    egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. } => Some(*pos),
+                    _ => None,
+                })
+                .collect()
+        });
+
+        for p in presses {
+            if !rect.contains(p) || ui.ctx().layer_id_at(p) != Some(ui.layer_id()) {
+                continue;
+            }
+
+            if now - self.visualizer.last_press < 0.45 {
+                self.visualizer.open = true;
+                self.visualizer.raise = true;
+                self.visualizer.last_press = f64::NEG_INFINITY;
+            } else {
+                self.visualizer.last_press = now;
+            }
         }
 
         response.on_hover_text("The master output · double-click for the visualizer and the project's stats");
@@ -208,6 +237,10 @@ impl GillApp {
                 self.draw_network(&ui.painter_at(canvas), canvas);
                 ui.scope_builder(egui::UiBuilder::new().max_rect(stats), |ui| self.project_stats(ui));
             });
+
+        if std::mem::take(&mut self.visualizer.raise) {
+            ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("visualizer")));
+        }
 
         if !open {
             self.visualizer.open = false;
