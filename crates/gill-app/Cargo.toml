@@ -9,6 +9,7 @@ eframe = "0.38.0"
 gill-engine = { version = "0.1.0", path = "../gill-engine" }
 hound = "3.5.1"
 mp3lame-encoder = "0.3.0"
+realfft = "3.5.1"
 rfd = "0.18.0"
 rtrb = "0.4.1"
 serde = { version = "1.0.230", features = ["derive"] }

@@ -31,6 +31,8 @@ pub struct Settings {
     /// How many of those to keep, and how many edits the History keeps for undo.
     pub history_playbacks: usize,
     pub history_edits: usize,
+    /// How tall the playlist's tracks are.
+    pub track_height: f32,
 }
 
 impl Default for Settings {
@@ -49,6 +51,7 @@ impl Default for Settings {
             recent_playbacks: Vec::new(),
             history_playbacks: 50,
             history_edits: 50,
+            track_height: 46.0,
         }
     }
 }

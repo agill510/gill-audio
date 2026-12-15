@@ -861,3 +861,18 @@ fn previews_pause_where_they_are_and_report_it() {
     render(&mut engine, 2048, 256);
     assert_eq!(handle.shared.preview_position(), None);
 }
+
+#[test]
+fn the_master_output_can_be_read_for_drawing() {
+    let (mut handle, mut engine) = one_hit(1);
+    handle.send(Command::Play);
+    let mut out = Vec::new();
+    render(&mut engine, 1000, 256);
+    let count = handle.shared.read_scope(0, &mut out);
+    assert_eq!((count, out.len()), (1000, 1000));
+    assert!((out[0] - 1.0).abs() < 1e-6, "the hit, both sides as mono");
+    out.clear();
+    render(&mut engine, 300, 256);
+    assert_eq!(handle.shared.read_scope(count, &mut out), 1300);
+    assert_eq!(out.len(), 300, "only what's new");
+}

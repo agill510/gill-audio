@@ -98,11 +98,11 @@ Like FL Studio: make patterns in the channel rack, arrange them on the playlist.
 | **Steps** | Click a step to switch it on or off. Hold the button and sweep across steps to paint them. |
 | **Patterns** | The pattern picker in the top bar: choose one, or **+ New pattern**. The rack shows and edits the one chosen; 1, 2 or 4 bars each. |
 | **Playlist** | Click an empty spot to paint the brush (the pattern chosen, or the last clip clicked). Drag a clip to move it, drag its right end to resize it, right-click to delete it, double-click a pattern clip to edit it. |
-| **Audio clips** | Drop audio files on the playlist, or right-click a channel's name and choose **Paint on the playlist**. |
+| **Audio clips** | Drop audio files on the playlist, or right-click a channel's name and choose **Paint on the playlist**. Click a clip to select it and press Delete to remove it. Double-click an audio clip for its properties: gain, pan, pitch (semitones and cents, resampled or stretched to keep its length), time stretch, reverse, normalize and fades. The original file is never changed. |
 | **Snap** | The playlist's snap menu: None, 1/16, 1/8, 1/4 (a beat), 1/2 bar or a bar. Hold Alt while dragging to place freely whatever it says. |
 | **Scroll and zoom** | Wheel: up and down. Shift+wheel: sideways. Ctrl+wheel (or pinch): zoom. |
 | **Song position** | Click or drag on the playlist's ruler to set where the song plays from. |
-| **Tracks** | 20 to start, **+ Track** for more (up to 125). The light mutes a track. |
+| **Tracks** | 20 to start, up to 125: painting, dropping or moving a clip onto the empty rows below adds tracks, and there's always a spare one under the last clip. The arrows right of the snap menu: drag up for taller tracks, down for shorter (double-click to reset). The light mutes a track. |
 | **PAT / SONG** | Play the chosen pattern on repeat, or the whole playlist. |
 | **Mixer** | **MIXER** (or F9). Each new channel gets an insert of its own, named after it. The strips have just the volume fader (double-click for 0 dB) and a meter; click a strip to show its effect slots, pan, mute and solo in the panel on the right. Right-click the name there to rename the track. |
 | **Routing** | The small box after a channel's pan shows its insert (M is the master): click to choose another. Click a playlist track's name to choose where its audio clips play. In the mixer, pick a track and click the arrow under any other strip to send it there too, or to stop: into the master, other inserts (a bus), or both. Soloing a track keeps the buses it plays into. |
@@ -119,6 +119,7 @@ Like FL Studio: make patterns in the channel rack, arrange them on the playlist.
 | **Light** | Lights up when the channel plays. Click it to mute the channel. |
 | **Volume / pan** | The two small bars after the name. Drag; hold Shift for fine moves; double-click to reset. |
 | **CPU** | How much of the audio time budget the engine uses (top right). |
+| **Master waveform** | Left of the CPU meter: what the master plays, scrolling live. Double-click it for the **visualizer**: a network lit by the music's frequencies, the waveform, and the project's numbers (key and scale worked out from the song, tempo, length, date, clips, tracks, effects, recordings, loudest peak). |
 | **Clock** | The time from the song's start (or the pattern's): minutes, seconds, hundredths. Hover it for bar and beat. |
 
 ## How it's built

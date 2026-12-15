@@ -170,6 +170,7 @@ impl GillApp {
     /// Makes `project` the one being worked on, and has the engine play it from scratch.
     fn load_project(&mut self, project: Project, tempo: f64, path: Option<PathBuf>) {
         self.install_project(project, tempo, false);
+        self.project.keep_a_spare_track();
         self.files.saved = snapshot(&self.project, tempo, path.as_deref());
         self.files.path = path;
         self.update_title();
@@ -197,6 +198,7 @@ impl GillApp {
             self.overviews.clear();
             self.selected_track = gill_engine::MASTER;
             self.playlist = super::playlist::PlaylistState::default();
+            self.playlist.track_height = self.settings.track_height;
         }
 
         if let PlayMode::Pattern(_) = self.mode {

@@ -12,6 +12,7 @@ mod presets;
 mod rack;
 mod recording;
 mod settings_window;
+mod visualizer;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -167,6 +168,7 @@ pub struct GillApp {
     preset_naming: Option<(usize, String)>,
     plugin_picker: plugins::PluginPicker,
     clip_window: Option<clip_window::ClipWindow>,
+    visualizer: visualizer::Visualizer,
     history: history::History,
     /// Every sample and impulse response the project has used, by file, for going back in the History.
     sample_cache: HashMap<PathBuf, Arc<SampleData>>,
@@ -226,6 +228,7 @@ impl GillApp {
             preset_naming: None,
             plugin_picker: plugins::PluginPicker::default(),
             clip_window: None,
+            visualizer: visualizer::Visualizer::default(),
             history: history::History::new("New project", String::new()),
             sample_cache: HashMap::new(),
             ir_cache: HashMap::new(),
@@ -260,6 +263,7 @@ impl GillApp {
             app.load_files(files, Destination::Channel(None), &cc.egui_ctx);
         }
 
+        app.playlist.track_height = app.settings.track_height.clamp(*playlist::TRACK_HEIGHTS.start(), *playlist::TRACK_HEIGHTS.end());
         app.start_history("New project");
 
         app
@@ -528,6 +532,7 @@ impl eframe::App for GillApp {
             self.load_files(dropped, destination, &ctx);
         }
 
+        self.update_visualizer();
         let load = self.output.handle.shared.take_load();
         self.cpu = load.max(self.cpu * 0.93);
 
@@ -597,6 +602,7 @@ impl eframe::App for GillApp {
         self.preset_name_dialog(&ctx);
         self.delete_takes_dialog(&ctx);
         self.clip_window(&ctx);
+        self.visualizer_window(&ctx);
         self.playback_bar(&ctx);
         self.plugin_picker_window(&ctx);
         self.file_shortcuts(&ctx);
@@ -821,6 +827,14 @@ impl GillApp {
                     mono_bold(11.0),
                     text(),
                 );
+
+                // The master waveform takes the room between the windows' chips and the CPU meter.
+                ui.add_space(14.0);
+                let width = (ui.available_width() - 14.0).min(420.0);
+
+                if width > 60.0 {
+                    self.master_waveform(ui, width);
+                }
             });
         });
     }

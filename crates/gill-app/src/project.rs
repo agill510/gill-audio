@@ -349,6 +349,13 @@ impl Project {
         true
     }
 
+    /// Adds a track below the last when the last has a clip on it (so there's always an empty one
+    /// to paint on). Returns whether it did.
+    pub fn keep_a_spare_track(&mut self) -> bool {
+        let last = self.tracks.len().checked_sub(1);
+        last.is_some_and(|last| self.clips.iter().any(|c| c.track == last)) && self.add_track()
+    }
+
     /// Adds an empty one-bar pattern and returns its index.
     pub fn add_pattern(&mut self) -> usize {
         let number = self.patterns.len() + 1;
@@ -527,6 +534,17 @@ mod tests {
         project.remove_channel(0);
         assert!(project.patterns[0].steps[0][4], "the snare's row moved up with it");
         assert!(project.patterns.iter().all(|p| p.steps.len() == 1));
+    }
+
+    #[test]
+    fn a_clip_on_the_last_track_brings_a_spare() {
+        let mut project = Project::new();
+        assert!(!project.keep_a_spare_track());
+        let last = project.tracks.len() - 1;
+        project.clips.push(ClipUi { track: last, start: 0, length: TICKS_PER_STEP, offset: 0, kind: ClipKind::Pattern(0), edit: None });
+        assert!(project.keep_a_spare_track());
+        assert_eq!(project.tracks.len(), DEFAULT_TRACKS + 1);
+        assert!(!project.keep_a_spare_track());
     }
 
     #[test]

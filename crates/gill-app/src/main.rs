@@ -1,5 +1,6 @@
 //! Gill Audio: a minimal DAW for recording and making beats.
 
+mod analysis;
 mod app;
 mod audio;
 mod project;

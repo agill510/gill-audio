@@ -30,6 +30,8 @@ const COMMAND_CAPACITY: usize = 4096;
 const GARBAGE_CAPACITY: usize = 4096;
 /// Frames rendered at a time between events, so the scratch buffers have a fixed size.
 const MAX_CHUNK: usize = 256;
+/// Frames of the master output kept for drawing (see [`Shared::read_scope`]).
+pub const SCOPE_FRAMES: usize = 8192;
 /// The longest block effects are given: prepare them for this.
 pub const MAX_BLOCK: usize = MAX_CHUNK;
 /// Voices that are cut (stolen, stopped) fade out over this long instead of clicking.
@@ -183,6 +185,10 @@ pub struct Shared {
     step_fraction: AtomicU32,
     /// Where the preview is, in frames of its sample (`u64::MAX`: nothing previewing).
     preview_position: AtomicU64,
+    /// The master output's last [`SCOPE_FRAMES`] frames, as mono (f32 bits), round and round, and
+    /// how many frames have been written in all: for drawing the master waveform.
+    scope: Vec<AtomicU32>,
+    scope_written: AtomicU64,
     /// Highest share of the time budget used by one audio callback since the UI last looked (f32 bits).
     load: AtomicU32,
     /// Highest level each channel produced since the UI last looked (f32 bits).
@@ -206,6 +212,19 @@ impl Shared {
     /// Where playback is, in steps with their fraction: for a clock that moves smoothly.
     pub fn position(&self) -> f64 {
         self.step() as f64 + f32::from_bits(self.step_fraction.load(Ordering::Relaxed)) as f64
+    }
+
+    /// The master output's frames written since `since` (a count from an earlier call), as mono,
+    /// oldest first, at most the last [`SCOPE_FRAMES`], into `out`; returns the count now.
+    pub fn read_scope(&self, since: u64, out: &mut Vec<f32>) -> u64 {
+        let written = self.scope_written.load(Ordering::Acquire);
+        let from = since.max(written.saturating_sub(SCOPE_FRAMES as u64));
+
+        for n in from..written {
+            out.push(f32::from_bits(self.scope[(n % SCOPE_FRAMES as u64) as usize].load(Ordering::Relaxed)));
+        }
+
+        written
     }
 
     /// Where the browser's preview is, in frames of its sample; `None` when nothing is previewing.
@@ -365,6 +384,8 @@ pub fn new(sample_rate: u32) -> (EngineHandle, Engine) {
         step: AtomicUsize::new(0),
         step_fraction: AtomicU32::new(0),
         preview_position: AtomicU64::new(u64::MAX),
+        scope: (0..SCOPE_FRAMES).map(|_| AtomicU32::new(0)).collect(),
+        scope_written: AtomicU64::new(0),
         load: AtomicU32::new(0),
         channel_peak: (0..MAX_CHANNELS).map(|_| AtomicU32::new(0)).collect(),
         track_peak: (0..MIXER_TRACKS).map(|_| [AtomicU32::new(0), AtomicU32::new(0)]).collect(),
@@ -1142,6 +1163,16 @@ impl Engine {
 
             self.click = (position + count < click.len()).then_some((accent, position + count));
         }
+
+        // For the master waveform.
+        let written = shared.scope_written.load(Ordering::Relaxed);
+
+        for i in 0..frames {
+            let at = ((written + i as u64) % SCOPE_FRAMES as u64) as usize;
+            shared.scope[at].store((0.5 * (left[i] + right[i])).to_bits(), Ordering::Relaxed);
+        }
+
+        shared.scope_written.store(written + frames as u64, Ordering::Release);
 
         // Write out interleaved.
         for i in 0..frames {

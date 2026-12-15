@@ -14,7 +14,9 @@ use crate::project::{ClipKind, ClipUi};
 use crate::theme::{self, *};
 use crate::widgets::elide;
 
-const TRACK_HEIGHT: f32 = 46.0;
+/// How tall tracks are at first, and how short and tall the handle beside the snap lets them get.
+pub const TRACK_HEIGHT: f32 = 46.0;
+pub const TRACK_HEIGHTS: std::ops::RangeInclusive<f32> = 24.0..=120.0;
 const HEADER_WIDTH: f32 = 150.0;
 const RULER_HEIGHT: f32 = 26.0;
 const EDGE: f32 = 7.0;
@@ -67,6 +69,10 @@ pub(super) struct PlaylistState {
     last_ruler_press: f64,
     /// The clip clicked last: Delete (or Backspace) removes it.
     pub selected_clip: Option<usize>,
+    /// How tall every track is (the handle beside the snap changes it).
+    pub track_height: f32,
+    /// The track height when the handle was grabbed.
+    height_grab: Option<f32>,
 }
 
 impl Default for PlaylistState {
@@ -81,6 +87,8 @@ impl Default for PlaylistState {
             selection: None,
             last_ruler_press: f64::NEG_INFINITY,
             selected_clip: None,
+            track_height: TRACK_HEIGHT,
+            height_grab: None,
         }
     }
 }
@@ -95,11 +103,17 @@ impl PlaylistState {
     }
 
     fn track_at(&self, y: f32) -> i64 {
-        ((y - self.grid.top() + self.scroll.y) / TRACK_HEIGHT).floor() as i64
+        ((y - self.grid.top() + self.scroll.y) / self.track_height).floor() as i64
     }
 
     fn y_of(&self, track: usize) -> f32 {
-        self.grid.top() + track as f32 * TRACK_HEIGHT - self.scroll.y
+        self.grid.top() + track as f32 * self.track_height - self.scroll.y
+    }
+
+    /// How many rows the grid shows: every track, and empty rows on down to its bottom.
+    fn rows_shown(&self, tracks: usize) -> usize {
+        let fit = ((self.grid.height() + self.scroll.y) / self.track_height).ceil().max(0.0) as usize;
+        tracks.max(fit).min(gill_engine::song::MAX_TRACKS)
     }
 
     /// The playlist isn't showing: drops can't land on it.
@@ -143,6 +157,11 @@ impl GillApp {
 
         self.playlist_scroll(ui, area);
         self.playlist_grid_input(ui, grid);
+
+        // A clip on the last track brings a fresh one below it, so there's always room to paint.
+        if self.project.keep_a_spare_track() {
+            self.song_dirty = true;
+        }
         self.playlist_ruler_input(ui, ruler);
 
         // Waveform outlines for the audio clips, worked out before drawing.
@@ -221,15 +240,69 @@ impl GillApp {
                 .response
                 .on_hover_text("What clips snap to when you place, move or resize them (hold Alt to place freely)");
 
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let full = self.project.tracks.len() >= gill_engine::song::MAX_TRACKS;
-
-                if ui.add_enabled(!full, egui::Button::new("+ Track")).on_hover_text("Add a track at the bottom").clicked() {
-                    self.project.add_track();
-                    self.song_dirty = true;
-                }
-            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.track_height_handle(ui));
         });
+    }
+
+    /// The small arrows beside the snap: drag up or down to make every track shorter or taller,
+    /// double-click to put them back as they were.
+    fn track_height_handle(&mut self, ui: &mut egui::Ui) {
+        let (rect, response) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click_and_drag());
+        let state = &mut self.playlist;
+        let active = response.hovered() || response.dragged();
+        let painter = ui.painter();
+        painter.rect_filled(rect, CornerRadius::same(RADIUS), if active { raised() } else { well() });
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(RADIUS),
+            Stroke::new(1.0, if active { line_bright() } else { line() }),
+            StrokeKind::Inside,
+        );
+
+        // Two arrows, up and down, with a bar between.
+        let c = rect.center();
+        let color = if response.dragged() {
+            accent_bright()
+        } else if active {
+            text()
+        } else {
+            text_dim()
+        };
+        painter.add(egui::Shape::convex_polygon(vec![c + vec2(0.0, -9.0), c + vec2(4.5, -4.0), c + vec2(-4.5, -4.0)], color, Stroke::NONE));
+        painter.add(egui::Shape::convex_polygon(vec![c + vec2(0.0, 9.0), c + vec2(-4.5, 4.0), c + vec2(4.5, 4.0)], color, Stroke::NONE));
+        painter.hline((c.x - 5.0)..=(c.x + 5.0), c.y, Stroke::new(1.5, color));
+
+        if response.drag_started() {
+            state.height_grab = Some(state.track_height);
+        }
+
+        if let (Some(grab), Some(origin), Some(now)) =
+            (state.height_grab, ui.input(|i| i.pointer.press_origin()), response.interact_pointer_pos().filter(|_| response.dragged()))
+        {
+            // Dragging up makes them taller; the top track stays where it is on screen.
+            let first = state.scroll.y / state.track_height;
+            state.track_height = (grab + (origin.y - now.y) * 0.5).round().clamp(*TRACK_HEIGHTS.start(), *TRACK_HEIGHTS.end());
+            state.scroll.y = (first * state.track_height).max(0.0);
+        }
+
+        if response.drag_stopped() {
+            state.height_grab = None;
+            self.settings.track_height = state.track_height;
+        }
+
+        if response.double_clicked() {
+            state.track_height = TRACK_HEIGHT;
+            self.settings.track_height = TRACK_HEIGHT;
+        }
+
+        if active {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+        }
+
+        response.on_hover_text(format!(
+            "Track height {:.0} · drag up or down to resize every track · double-click to reset",
+            self.playlist.track_height
+        ));
     }
 
     /// Wheel scrolls up and down, Shift+wheel sideways, Ctrl+wheel (or a pinch) zooms on the pointer.
@@ -252,7 +325,7 @@ impl GillApp {
             state.scroll.y -= delta.y;
         }
 
-        let content = self.project.tracks.len() as f32 * TRACK_HEIGHT + 40.0;
+        let content = self.project.tracks.len() as f32 * state.track_height + 40.0;
         state.scroll.y = state.scroll.y.clamp(0.0, (content - state.grid.height()).max(0.0));
     }
 
@@ -265,7 +338,7 @@ impl GillApp {
         let top = self.playlist.y_of(clip.track);
         Rect::from_min_max(
             pos2(self.playlist.x_of(clip.start as f64 / T), top + 3.0),
-            pos2(self.playlist.x_of(clip.end() as f64 / T), top + TRACK_HEIGHT - 3.0),
+            pos2(self.playlist.x_of(clip.end() as f64 / T), top + self.playlist.track_height - 3.0),
         )
     }
 
@@ -335,7 +408,9 @@ impl GillApp {
                         self.playlist.brush = Some(kind);
                     }
                 }
-                None if track >= 0 && (track as usize) < self.project.tracks.len() => {
+                None if track >= 0 && (track as usize) < self.playlist.rows_shown(self.project.tracks.len()) => {
+                    while track as usize >= self.project.tracks.len() && self.project.add_track() {}
+                    let track = track.min(self.project.tracks.len() as i64 - 1);
                     let kind = self.brush();
                     let start = if free { tick as u64 } else { self.playlist.snap_down(tick as u64) };
                     let length = self.project.natural_length(&kind, self.tempo, self.sample_rate());
@@ -349,12 +424,18 @@ impl GillApp {
         }
 
         if response.dragged() || ui.input(|i| i.pointer.primary_down()) {
-            let last_track = self.project.tracks.len().saturating_sub(1) as i64;
+            let mut last_track = self.project.tracks.len().saturating_sub(1) as i64;
 
             match self.playlist.drag {
                 Some(Drag::Move { clip, grab, track_grab }) if clip < self.project.clips.len() => {
                     let start = self.playlist.snap_round((tick - grab) / T, free);
-                    let new_track = (track - track_grab).clamp(0, last_track) as usize;
+                    let wanted = (track - track_grab).clamp(0, gill_engine::song::MAX_TRACKS as i64 - 1);
+
+                    while wanted > last_track && self.project.add_track() {
+                        last_track += 1;
+                    }
+
+                    let new_track = wanted.min(last_track) as usize;
                     let c = &mut self.project.clips[clip];
 
                     if c.start != start || c.track != new_track {
@@ -471,29 +552,31 @@ impl GillApp {
     fn draw_grid(&self, painter: &egui::Painter, grid: Rect) {
         let state = &self.playlist;
         let tracks = self.project.tracks.len();
+        // Empty rows go on down to the bottom: painting on one adds the tracks it needs.
+        let rows = state.rows_shown(tracks);
 
         // Rows: every other track a shade lighter.
-        for track in 0..tracks {
+        for track in 0..rows {
             let top = state.y_of(track);
 
-            if top > grid.bottom() || top + TRACK_HEIGHT < grid.top() {
+            if top > grid.bottom() || top + state.track_height < grid.top() {
                 continue;
             }
 
-            let row = Rect::from_min_size(pos2(grid.left(), top), vec2(grid.width(), TRACK_HEIGHT));
+            let row = Rect::from_min_size(pos2(grid.left(), top), vec2(grid.width(), state.track_height));
 
             if track % 2 == 1 {
                 painter.rect_filled(row, CornerRadius::ZERO, panel().gamma_multiply(0.6));
             }
 
-            painter.hline(grid.x_range(), top + TRACK_HEIGHT, Stroke::new(1.0, line().gamma_multiply(0.7)));
+            painter.hline(grid.x_range(), top + state.track_height, Stroke::new(1.0, line().gamma_multiply(0.7)));
         }
 
         // Beat and bar lines (beats only when there's room for them).
         let first = (state.scroll.x / state.zoom).floor() as u64;
         let last = ((state.scroll.x + grid.width()) / state.zoom).ceil() as u64;
         let show_beats = state.zoom * STEPS_PER_BEAT as f32 >= 10.0;
-        let bottom = state.y_of(tracks).min(grid.bottom());
+        let bottom = state.y_of(rows).min(grid.bottom());
 
         for step in first..=last {
             if step.is_multiple_of(STEPS_PER_BAR as u64) {
@@ -531,7 +614,7 @@ impl GillApp {
             pos2(state.x_of(recording.start as f64), top + 3.0),
             pos2(
                 state.x_of(recording.start as f64 + seconds / step_seconds).max(state.x_of(recording.start as f64) + 4.0),
-                top + TRACK_HEIGHT - 3.0,
+                top + state.track_height - 3.0,
             ),
         );
 
@@ -710,14 +793,17 @@ impl GillApp {
     fn draw_headers(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, headers: Rect) {
         let painter = painter.with_clip_rect(headers);
 
+        let height = self.playlist.track_height;
+
         for track in 0..self.project.tracks.len() {
             let top = self.playlist.y_of(track);
 
-            if top > headers.bottom() || top + TRACK_HEIGHT < headers.top() {
+            if top > headers.bottom() || top + height < headers.top() {
                 continue;
             }
 
-            let row = Rect::from_min_size(pos2(headers.left(), top), vec2(HEADER_WIDTH - 10.0, TRACK_HEIGHT)).shrink2(vec2(0.0, 3.0));
+            let row = Rect::from_min_size(pos2(headers.left(), top), vec2(HEADER_WIDTH - 10.0, height)).shrink2(vec2(0.0, 3.0));
+            let inner = (row.height() - 6.0).min(26.0);
             let t = &self.project.tracks[track];
             painter.rect_filled(row, CornerRadius::same(RADIUS), panel());
             painter.rect_stroke(row, CornerRadius::same(RADIUS), Stroke::new(1.0, line()), StrokeKind::Inside);
@@ -756,7 +842,10 @@ impl GillApp {
 
             // The name: hover and click to rename (where the whole row shows).
             let t = &self.project.tracks[track];
-            let name_rect = Rect::from_min_max(pos2(light.right() + 2.0, row.top() + 6.0), pos2(row.right() - 36.0, row.bottom() - 6.0));
+            let name_rect = Rect::from_min_max(
+                pos2(light.right() + 2.0, row.center().y - inner / 2.0),
+                pos2(row.right() - 36.0, row.center().y + inner / 2.0),
+            );
             let color = if t.muted { text_dim() } else { text() };
 
             if headers.contains_rect(row) {
@@ -773,8 +862,11 @@ impl GillApp {
 
             // Where its audio clips play: click to choose a mixer track.
             let t = &self.project.tracks[track];
-            let route_rect = Rect::from_min_max(pos2(row.right() - 34.0, row.top() + 8.0), pos2(row.right() - 6.0, row.bottom() - 8.0))
-                .intersect(headers);
+            let route_rect = Rect::from_min_max(
+                pos2(row.right() - 34.0, row.center().y - inner.min(22.0) / 2.0),
+                pos2(row.right() - 6.0, row.center().y + inner.min(22.0) / 2.0),
+            )
+            .intersect(headers);
 
             if route_rect.is_positive() {
                 let response = ui.interact(route_rect, ui.scope_id().with(("track-route", track)), Sense::click());
