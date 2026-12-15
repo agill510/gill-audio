@@ -4,11 +4,13 @@
 use std::sync::Arc;
 
 use gill_engine::engine::{MAX_BLOCK, MAX_STEPS, STEPS_PER_BAR};
-use gill_engine::gill_dsp::convolver::{Convolver, IrSender};
+use std::path::PathBuf;
+
+use gill_engine::gill_dsp::convolver::{Convolver, IrSender, PreparedIr};
 use gill_engine::gill_dsp::eq::Eq as EqEffect;
 use gill_engine::gill_dsp::{Effect, Kind};
 use gill_engine::song::{DEFAULT_TRACKS, MAX_TRACKS, TICKS_PER_STEP};
-use gill_engine::{Clip, ClipSource, EFFECT_SLOTS, EffectBox, MASTER, MIXER_TRACKS, Pattern, Routing, SampleData, Song};
+use gill_engine::{Clip, ClipSource, Command, EFFECT_SLOTS, EffectBox, MASTER, MIXER_TRACKS, Pattern, Routing, SampleData, Song};
 
 pub const DEFAULT_GAIN: f32 = 0.8;
 
@@ -73,9 +75,9 @@ pub struct EffectUi {
     pub kind: Kind,
     pub values: Vec<f32>,
     pub bypassed: bool,
-    /// For the convolver: hands it your own impulse responses, and the name of the one loaded.
+    /// For the convolver: hands the running copy your own impulse responses, and the one loaded.
     pub ir_sender: Option<IrSender>,
-    pub custom_ir: Option<String>,
+    pub custom_ir: Option<CustomIr>,
     /// For the EQ: a copy that isn't run, only asked for its curve.
     pub curve: Option<Box<EqEffect>>,
     /// The EQ band being edited.
@@ -84,28 +86,63 @@ pub struct EffectUi {
     pub meters: [f32; 3],
 }
 
+/// An impulse response of your own, loaded into a convolver.
+#[derive(Clone)]
+pub struct CustomIr {
+    pub name: String,
+    pub path: Option<PathBuf>,
+    pub ir: Arc<PreparedIr>,
+}
+
 impl EffectUi {
-    /// A new effect at its default settings, and the instance for the audio thread, ready to run.
-    pub fn create(kind: Kind, sample_rate: f64) -> (Self, EffectBox) {
-        let mut ir_sender = None;
-        let mut effect: Box<dyn Effect> = if kind == Kind::Convolver {
-            let mut convolver = Convolver::new();
-            ir_sender = convolver.sender();
-            Box::new(convolver)
-        } else {
-            kind.create()
-        };
-        effect.prepare(sample_rate, MAX_BLOCK);
+    /// An effect at its default settings (no running copy yet: see [`EffectUi::instance`]).
+    pub fn new(kind: Kind, sample_rate: f64) -> Self {
         let curve = (kind == Kind::Eq).then(|| {
             let mut eq = Box::new(EqEffect::new());
             eq.prepare(sample_rate, MAX_BLOCK);
             eq
         });
         let values = kind.params().iter().map(|p| p.default).collect();
-        (
-            Self { kind, values, bypassed: false, ir_sender, custom_ir: None, curve, band: 2, meters: [0.0, -120.0, -120.0] },
-            EffectBox(effect),
-        )
+        Self { kind, values, bypassed: false, ir_sender: None, custom_ir: None, curve, band: 2, meters: [0.0, -120.0, -120.0] }
+    }
+
+    /// A new effect at its default settings, and its running copy for the audio thread.
+    pub fn create(kind: Kind, sample_rate: f64) -> (Self, EffectBox) {
+        let mut ui = Self::new(kind, sample_rate);
+        let (effect, sender) = ui.instance(sample_rate);
+        ui.ir_sender = sender;
+        (ui, effect)
+    }
+
+    /// A running copy with these settings (and impulse response), prepared for the audio thread, and
+    /// for a convolver the handle for sending it new impulse responses.
+    pub fn instance(&self, sample_rate: f64) -> (EffectBox, Option<IrSender>) {
+        let mut sender = None;
+        let mut effect: Box<dyn Effect> = if self.kind == Kind::Convolver {
+            let mut convolver = Convolver::new();
+            sender = convolver.sender();
+            Box::new(convolver)
+        } else {
+            self.kind.create()
+        };
+        effect.prepare(sample_rate, MAX_BLOCK);
+
+        for (index, &value) in self.values.iter().enumerate() {
+            effect.set_param(index, value);
+        }
+
+        if let (Some(custom), Some(sender)) = (&self.custom_ir, sender.as_mut()) {
+            sender.send(custom.ir.clone());
+        }
+
+        (EffectBox(effect), sender)
+    }
+
+    /// Settings read back from a project file (by parameter id; unknown ones are skipped).
+    pub fn set_by_id(&mut self, id: &str, value: f32) {
+        if let Some(index) = self.kind.params().iter().position(|p| p.id == id) {
+            self.set(index, value);
+        }
     }
 
     /// Changes a setting here (the caller tells the engine).
@@ -302,6 +339,47 @@ impl Project {
             ClipKind::Audio(sample) => sample.name.clone(),
         }
     }
+}
+
+/// Everything the engine needs to play `project` from scratch, after a [`Command::Reset`]: the
+/// channels, the mixer (with new running copies of the effects), the routing and the song. The
+/// convolvers' senders are kept in the project when `keep_senders` (the live engine), so new
+/// impulse responses can reach them.
+pub fn project_commands(project: &mut Project, sample_rate: f64, keep_senders: bool) -> Vec<Command> {
+    let mut commands = Vec::new();
+
+    for (channel, c) in project.channels.iter().enumerate() {
+        commands.push(Command::SetSample { channel, sample: Some(c.sample.clone()) });
+        commands.push(Command::SetChannelGain { channel, gain: c.gain });
+        commands.push(Command::SetChannelPan { channel, pan: c.pan });
+        commands.push(Command::SetChannelMute { channel, muted: c.muted });
+        commands.push(Command::SetChannelRoute { channel, track: c.route });
+    }
+
+    for (track, t) in project.mixer.iter_mut().enumerate() {
+        commands.push(Command::SetTrackGain { track, gain: t.gain });
+        commands.push(Command::SetTrackPan { track, pan: t.pan });
+        commands.push(Command::SetTrackMute { track, muted: t.muted });
+        commands.push(Command::SetTrackSolo { track, solo: t.solo });
+        commands.push(Command::SetTrackEffectsOn { track, on: t.effects_on });
+
+        for (slot, effect) in t.effects.iter_mut().enumerate() {
+            if let Some(effect) = effect {
+                let (instance, sender) = effect.instance(sample_rate);
+
+                if keep_senders {
+                    effect.ir_sender = sender;
+                }
+
+                commands.push(Command::SetEffect { track, slot, effect: Some(instance) });
+                commands.push(Command::SetEffectBypass { track, slot, bypassed: effect.bypassed });
+            }
+        }
+    }
+
+    commands.push(Command::SetRouting(Arc::new(project.routing.clone())));
+    commands.push(Command::SetSong(Arc::new(project.song())));
+    commands
 }
 
 #[cfg(test)]

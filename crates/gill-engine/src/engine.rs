@@ -95,6 +95,12 @@ pub enum Command {
     Preview {
         channel: usize,
     },
+    /// Whether playback loops at the end of the song (or pattern). Off for exporting: at the end the
+    /// transport stops, and what's still sounding rings out.
+    SetLooping(bool),
+    /// Back to an empty project: stops, and clears every channel and mixer track (their samples and
+    /// effects go back to be freed). The song, routing and tempo stay until sent anew.
+    Reset,
     /// Plays any sample once through the master (the browser's preview), stopping the last preview.
     PreviewSample(Arc<SampleData>),
     StopPreview,
@@ -238,6 +244,11 @@ impl EngineHandle {
         self.commands.push(command).is_ok()
     }
 
+    /// Queues a command, or hands it back if the queue is full.
+    pub fn try_send(&mut self, command: Command) -> Result<(), Command> {
+        self.commands.push(command).map_err(|rtrb::PushError::Full(command)| command)
+    }
+
     /// Frees the samples and songs the audio thread has finished with. Call it regularly (every UI frame).
     pub fn collect_garbage(&mut self) {
         while self.garbage.pop().is_ok() {}
@@ -295,6 +306,7 @@ pub struct Engine {
     tempo: f64,
     playing: bool,
     metronome: bool,
+    looping: bool,
     song: Arc<Song>,
     mode: PlayMode,
     /// Where song playback starts, and returns to on Stop.
@@ -345,6 +357,7 @@ pub fn new(sample_rate: u32) -> (EngineHandle, Engine) {
         tempo: 140.0,
         playing: false,
         metronome: false,
+        looping: true,
         song: Arc::new(Song { patterns: vec![crate::song::Pattern::new(STEPS_PER_BAR)], ..Song::default() }),
         mode: PlayMode::Pattern(0),
         start_position: 0,
@@ -438,7 +451,11 @@ impl Engine {
                 if self.into_step >= step_frames - 1e-9 {
                     self.into_step = (self.into_step - step_frames).max(0.0);
                     self.advance_step();
-                    self.trigger_step();
+
+                    // (Not when the end stopped playback: exporting.)
+                    if self.playing {
+                        self.trigger_step();
+                    }
                 }
             }
         }
@@ -457,6 +474,8 @@ impl Engine {
     fn apply_commands(&mut self) {
         while let Ok(command) = self.commands.pop() {
             match command {
+                Command::Reset => self.reset(),
+                Command::SetLooping(on) => self.looping = on,
                 Command::Play => {
                     if !self.playing {
                         self.playing = true;
@@ -666,6 +685,31 @@ impl Engine {
         }
     }
 
+    fn reset(&mut self) {
+        self.playing = false;
+        self.trigger_pending = false;
+        self.step = 0;
+        self.into_step = 0.0;
+        self.click = None;
+
+        for voice in &mut self.voices {
+            retire(&mut self.garbage, voice.sample.take());
+        }
+
+        for channel in &mut self.channels {
+            retire(&mut self.garbage, channel.sample.take());
+            *channel = Channel::default();
+        }
+
+        for track in &mut self.mixer {
+            for effect in track.effects.iter_mut().filter_map(Option::take) {
+                retire_any(&mut self.garbage, Garbage::Effect(effect));
+            }
+
+            track.reset();
+        }
+    }
+
     fn stop_preview(&mut self) {
         for voice in self.voices.iter_mut().filter(|v| v.channel == PREVIEW) {
             voice.fading = true;
@@ -697,9 +741,20 @@ impl Engine {
 
     fn advance_step(&mut self) {
         match self.mode {
-            PlayMode::Pattern(index) => self.step = (self.step + 1) % self.song.pattern_length(index).max(1) as u64,
+            PlayMode::Pattern(index) => {
+                self.step = (self.step + 1) % self.song.pattern_length(index).max(1) as u64;
+
+                if self.step == 0 && !self.looping {
+                    self.playing = false;
+                }
+            }
             PlayMode::Song => {
                 self.step += 1;
+
+                if self.step >= self.song.end() && !self.looping {
+                    self.playing = false;
+                    return;
+                }
 
                 // The end of the song: back to the start, cutting audio clips still ringing.
                 if self.step >= self.song.end() {

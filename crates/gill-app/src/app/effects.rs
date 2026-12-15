@@ -157,7 +157,7 @@ impl GillApp {
             let loaded = match gill_engine::load_sample(&path, rate) {
                 Ok(sample) => {
                     let ir = PreparedIr::new(sample.name.clone(), &sample.left, &sample.right, rate as f64);
-                    Loaded::Ir { track, slot, ir: Arc::new(ir) }
+                    Loaded::Ir { track, slot, ir: Arc::new(ir), path: Some(path) }
                 }
                 Err(e) => Loaded::Failed { file, error: e.to_string() },
             };
@@ -167,7 +167,7 @@ impl GillApp {
     }
 
     /// A prepared impulse response arrived: hand it to the convolver and switch it to Custom.
-    pub(super) fn receive_ir(&mut self, track: usize, slot: usize, ir: Arc<PreparedIr>) {
+    pub(super) fn receive_ir(&mut self, track: usize, slot: usize, ir: Arc<PreparedIr>, path: Option<std::path::PathBuf>) {
         let Some(effect) = self.project.mixer.get_mut(track).and_then(|t| t.effects.get_mut(slot)).and_then(|e| e.as_mut()) else {
             return;
         };
@@ -179,9 +179,9 @@ impl GillApp {
         let name = ir.name.clone();
 
         if let Some(sender) = effect.ir_sender.as_mut()
-            && sender.send(ir)
+            && sender.send(ir.clone())
         {
-            effect.custom_ir = Some(name);
+            effect.custom_ir = Some(crate::project::CustomIr { name, path, ir });
             effect.set(convolver::p::IMPULSE, convolver::CUSTOM as f32);
             self.send(Command::SetEffectParam { track, slot, index: convolver::p::IMPULSE, value: convolver::CUSTOM as f32 });
         }
@@ -222,8 +222,7 @@ fn effect_contents(ui: &mut egui::Ui, effect: &EffectUi, tempo: f64, actions: &m
                     actions.push(Action::LoadIr);
                 }
 
-                let text =
-                    effect.custom_ir.as_deref().map_or_else(|| "No custom space loaded".to_owned(), |name| format!("Custom: {name}"));
+                let text = effect.custom_ir.as_ref().map_or_else(|| "No custom space loaded".to_owned(), |c| format!("Custom: {}", c.name));
                 ui.label(egui::RichText::new(text).font(mono(10.5)).color(text_faint()));
             });
             ui.add_space(8.0);

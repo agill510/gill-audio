@@ -764,3 +764,45 @@ fn previews_play_any_sample_and_replace_each_other() {
     assert!(out[1500].abs() < 1e-6, "stopped");
     handle.collect_garbage();
 }
+
+#[test]
+fn reset_clears_channels_and_mixer_without_allocating() {
+    let (mut handle, mut engine) = one_hit(2);
+    handle.send(Command::SetEffect { track: 2, slot: 0, effect: TestEffect::boxed(2.0, 0) });
+    handle.send(Command::SetTrackGain { track: 2, gain: 0.25 });
+    handle.send(Command::Play);
+    render(&mut engine, 1000, 256);
+    handle.send(Command::Reset);
+    let mut buffer = vec![0.0f32; 512];
+    let events = allocations_during(|| {
+        for _ in 0..4 {
+            engine.process(&mut buffer, 2);
+        }
+    });
+    assert_eq!(events, 0);
+    assert!(!handle.shared.is_playing());
+
+    // A fresh start: the channel is empty until a sample comes again, and the track is plain.
+    handle.send(Command::SetSample { channel: 0, sample: Some(impulse()) });
+    handle.send(Command::SetChannelGain { channel: 0, gain: 1.0 });
+    handle.send(Command::SetChannelRoute { channel: 0, track: 2 });
+    handle.send(Command::Play);
+    assert!((render(&mut engine, 100, 64)[0] - 1.0).abs() < 1e-6, "no effect, unity gain");
+    handle.collect_garbage();
+}
+
+#[test]
+fn without_looping_the_song_plays_once_and_rings_out() {
+    // 120 BPM: a bar is 96000 frames. One pattern clip on bar 1; the sample is 2 bars long.
+    let (mut handle, mut engine) = setup(120.0);
+    let long = Arc::new(SampleData::from_channels("long", vec![0.25; 192_000], vec![0.25; 192_000]));
+    handle.send(Command::SetSample { channel: 0, sample: Some(long) });
+    handle.send(Command::SetSong(song(vec![pattern_clip(0, 0, 16)], vec![])));
+    handle.send(Command::SetMode(PlayMode::Song));
+    handle.send(Command::SetLooping(false));
+    handle.send(Command::Play);
+    let out = render(&mut engine, 300_000, 512);
+    assert!(!handle.shared.is_playing(), "stopped at the song's end");
+    assert!(out[150_000].abs() > 0.1, "the sample rang on past the end");
+    assert!(out[250_000].abs() < 1e-6, "and nothing played again");
+}

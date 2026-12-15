@@ -181,6 +181,17 @@ impl MixerTrack {
         }
     }
 
+    /// Back to a fresh track's settings (its effects already taken out).
+    pub fn reset(&mut self) {
+        self.fader = Fader::new(1.0);
+        self.muted = false;
+        self.solo = false;
+        self.bypassed = [false; EFFECT_SLOTS];
+        self.effects_on = true;
+        self.awake = 0;
+        self.was_running = false;
+    }
+
     /// Adds a frame to the buffer, clearing it first if this is the chunk's first input.
     #[inline]
     pub fn input(&mut self, frames: usize) -> (&mut [f32], &mut [f32]) {

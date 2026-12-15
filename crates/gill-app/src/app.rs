@@ -2,6 +2,7 @@
 
 mod browser;
 mod effects;
+mod files;
 mod mixer;
 mod playlist;
 mod rack;
@@ -81,6 +82,12 @@ enum Loaded {
         destination: Destination,
         sample: SampleData,
     },
+    /// A project file, with its samples loaded.
+    Project {
+        path: PathBuf,
+        file: Box<crate::project_file::ProjectFile>,
+        loaded: Box<crate::project_file::Loaded>,
+    },
     /// A file from the browser, to hear.
     Preview {
         path: PathBuf,
@@ -91,6 +98,7 @@ enum Loaded {
         track: usize,
         slot: usize,
         ir: Arc<PreparedIr>,
+        path: Option<PathBuf>,
     },
     Failed {
         file: String,
@@ -134,6 +142,10 @@ pub struct GillApp {
     /// The settings as last saved: when they differ, they're saved again.
     saved_settings: String,
     browser: browser::BrowserState,
+    files: files::Files,
+    export: files::ExportState,
+    /// A new window title to set.
+    title: Option<String>,
 }
 
 impl GillApp {
@@ -171,6 +183,9 @@ impl GillApp {
             fx_drag: None,
             saved_settings: serde_json::to_string(&settings).unwrap_or_default(),
             browser: browser::BrowserState::default(),
+            files: files::Files::new(&Project::new(), 140.0),
+            export: files::ExportState::default(),
+            title: None,
             settings,
         };
 
@@ -180,10 +195,17 @@ impl GillApp {
             app.say(format!("No sound: {problem}"));
         }
 
-        // Audio files given when starting (e.g. `gill-audio kick.wav snare.wav`) open as channels.
-        let files: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).filter(|p| p.is_file()).collect();
+        // Files given when starting: a project opens; audio files (`gill-audio kick.wav snare.wav`)
+        // become channels.
+        let (projects, files): (Vec<PathBuf>, Vec<PathBuf>) = std::env::args_os()
+            .skip(1)
+            .map(PathBuf::from)
+            .filter(|p| p.is_file())
+            .partition(|p| p.extension().is_some_and(|e| e == crate::project_file::EXTENSION));
 
-        if !files.is_empty() {
+        if let Some(project) = projects.into_iter().next() {
+            app.open_project(project, &cc.egui_ctx);
+        } else if !files.is_empty() {
             app.load_files(files, Destination::Channel(None), &cc.egui_ctx);
         }
 
@@ -336,7 +358,8 @@ impl GillApp {
                         Destination::Channel(_) => {}
                     }
                 }
-                Loaded::Ir { track, slot, ir } => self.receive_ir(track, slot, ir),
+                Loaded::Ir { track, slot, ir, path } => self.receive_ir(track, slot, ir, path),
+                Loaded::Project { path, file, loaded } => self.receive_project(path, *file, *loaded),
                 Loaded::Preview { path, sample } => {
                     self.send(Command::PreviewSample(sample.clone()));
                     self.browser.preview = Some((path, sample));
@@ -497,6 +520,13 @@ impl eframe::App for GillApp {
 
         self.module_windows(&ctx, desk);
         self.browser_drag(&ctx);
+        self.export_window(&ctx);
+        self.unsaved_dialog(&ctx);
+        self.file_shortcuts(&ctx);
+
+        if let Some(title) = self.title.take() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+        }
         self.keep_settings();
         self.effect_windows(&ctx);
 
@@ -542,7 +572,7 @@ impl GillApp {
             };
             let (wordmark, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
             painter.galley(wordmark.min, galley, text());
-            ui.add_space(22.0);
+            ui.add_space(18.0);
 
             // Pattern or song.
             let song = self.mode == PlayMode::Song;
@@ -587,7 +617,7 @@ impl GillApp {
                 self.toggle_play();
             }
 
-            ui.add_space(14.0);
+            ui.add_space(10.0);
 
             // Tempo.
             caption(ui, "BPM");
@@ -612,7 +642,7 @@ impl GillApp {
                 self.send(Command::SetMetronome(self.metronome));
             }
 
-            ui.add_space(14.0);
+            ui.add_space(10.0);
 
             // The time: minutes, seconds and hundredths, from the song's start (or the pattern's).
             let steps = if self.playing {
@@ -639,7 +669,7 @@ impl GillApp {
                 mono_bold(15.0),
                 if self.playing { accent_bright() } else { text_dim() },
             );
-            ui.add_space(14.0);
+            ui.add_space(10.0);
 
             // The pattern being edited.
             let mut selected = self.project.current_pattern;
@@ -666,7 +696,7 @@ impl GillApp {
                 self.select_pattern(selected);
             }
 
-            ui.add_space(14.0);
+            ui.add_space(10.0);
 
             // Views.
             for (view, label) in [(View::Playlist, "PLAYLIST"), (View::Rack, "RACK"), (View::Mixer, "MIXER")] {
@@ -682,7 +712,12 @@ impl GillApp {
 
             // Right side: load.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let (meter, _) = ui.allocate_exact_size(vec2(96.0, 34.0), Sense::hover());
+                if chip(ui, "EXPORT", self.export.open).on_hover_text("Export the song as WAV or MP3").clicked() {
+                    self.export.open = true;
+                }
+
+                ui.add_space(10.0);
+                let (meter, _) = ui.allocate_exact_size(vec2(80.0, 34.0), Sense::hover());
                 let bar = Rect::from_min_size(pos2(meter.left(), meter.center().y + 7.0), vec2(meter.width(), 3.0));
                 painter.rect_filled(bar, CornerRadius::same(1), line());
                 let used = self.cpu.clamp(0.0, 1.0);
@@ -840,16 +875,36 @@ impl GillApp {
         let ctx = ui.ctx().clone();
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
-                ui.add_enabled(false, egui::Button::new("New project"));
-                ui.add_enabled(false, egui::Button::new("Open…"));
-                ui.add_enabled(false, egui::Button::new("Save"));
-                ui.add_enabled(false, egui::Button::new("Save as…"));
+                let command = if cfg!(target_os = "macos") { "\u{2318}" } else { "Ctrl+" };
+
+                if ui.add(egui::Button::new("New project").shortcut_text(format!("{command}N"))).clicked() {
+                    self.file_action(files::Pending::New, &ctx);
+                }
+
+                if ui.add(egui::Button::new("Open…").shortcut_text(format!("{command}O"))).clicked() {
+                    self.file_action(files::Pending::Open, &ctx);
+                }
+
                 ui.separator();
-                ui.add_enabled(false, egui::Button::new("Export…"));
+
+                if ui.add(egui::Button::new("Save").shortcut_text(format!("{command}S"))).clicked() {
+                    self.save(&ctx);
+                }
+
+                if ui.add(egui::Button::new("Save as…").shortcut_text(format!("{command}\u{21e7}S"))).clicked() {
+                    self.save_as(&ctx);
+                }
+
+                ui.separator();
+
+                if ui.add(egui::Button::new("Export…").shortcut_text(format!("{command}E"))).clicked() {
+                    self.export.open = true;
+                }
+
                 ui.separator();
 
                 if ui.button("Quit").clicked() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    self.file_action(files::Pending::Quit, &ctx);
                 }
             });
 
