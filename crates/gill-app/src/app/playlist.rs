@@ -16,8 +16,6 @@ const TRACK_HEIGHT: f32 = 46.0;
 const HEADER_WIDTH: f32 = 150.0;
 const RULER_HEIGHT: f32 = 26.0;
 const EDGE: f32 = 7.0;
-const PATTERN_FILL: Color32 = Color32::from_rgb(0x12, 0x22, 0x40);
-const AUDIO_FILL: Color32 = Color32::from_rgb(0x10, 0x17, 0x21);
 
 enum Drag {
     /// Moving a clip: where the pointer holds it (steps from its start, tracks from its track).
@@ -66,6 +64,11 @@ impl PlaylistState {
 
     fn y_of(&self, track: usize) -> f32 {
         self.grid.top() + track as f32 * TRACK_HEIGHT - self.scroll.y
+    }
+
+    /// The playlist isn't showing: drops can't land on it.
+    pub fn forget_grid(&mut self) {
+        self.grid = Rect::NOTHING;
     }
 
     /// The track and step under a point on the grid.
@@ -122,7 +125,7 @@ impl GillApp {
             let x = self.playlist.x_of(self.output.handle.shared.step() as f64);
 
             if x >= grid.left() && x <= grid.right() {
-                painter.vline(x, ruler.top()..=grid.bottom(), Stroke::new(1.5, ACCENT_BRIGHT));
+                painter.vline(x, ruler.top()..=grid.bottom(), Stroke::new(1.5, accent_bright()));
             }
         }
 
@@ -133,9 +136,9 @@ impl GillApp {
                 Align2::CENTER_CENTER,
                 format!("Click to paint {brush}"),
                 sans_medium(16.0),
-                TEXT_DIM,
+                text_dim(),
             );
-            painter.text(grid.center() + vec2(0.0, 16.0), Align2::CENTER_CENTER, "or drop audio files here", sans(13.5), TEXT_FAINT);
+            painter.text(grid.center() + vec2(0.0, 16.0), Align2::CENTER_CENTER, "or drop audio files here", sans(13.5), text_faint());
         }
     }
 
@@ -150,12 +153,10 @@ impl GillApp {
 
     fn playlist_toolbar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(theme::caption("Playlist")).font(mono(11.0)).color(TEXT_DIM));
-            ui.add_space(10.0);
-            ui.label(egui::RichText::new(theme::caption("Painting")).font(mono(10.5)).color(TEXT_FAINT));
-            ui.label(egui::RichText::new(elide(&self.project.clip_name(&self.brush()), 28)).font(sans_medium(14.0)).color(TEXT));
+            ui.label(egui::RichText::new(theme::caption("Painting")).font(mono(10.5)).color(text_faint()));
+            ui.label(egui::RichText::new(elide(&self.project.clip_name(&self.brush()), 28)).font(sans_medium(14.0)).color(text()));
             ui.add_space(14.0);
-            ui.label(egui::RichText::new(theme::caption("Snap")).font(mono(10.5)).color(TEXT_FAINT));
+            ui.label(egui::RichText::new(theme::caption("Snap")).font(mono(10.5)).color(text_faint()));
 
             for (steps, label) in [(1, "STEP"), (STEPS_PER_BEAT as u64, "BEAT"), (STEPS_PER_BAR as u64, "BAR")] {
                 if chip(ui, label, self.playlist.snap == steps)
@@ -250,7 +251,7 @@ impl GillApp {
                 && let ClipKind::Pattern(pattern) = self.project.clips[i].kind
             {
                 self.select_pattern(pattern);
-                self.view = View::Rack;
+                self.show_window(View::Rack);
             }
 
             return;
@@ -355,10 +356,10 @@ impl GillApp {
             let row = Rect::from_min_size(pos2(grid.left(), top), vec2(grid.width(), TRACK_HEIGHT));
 
             if track % 2 == 1 {
-                painter.rect_filled(row, CornerRadius::ZERO, PANEL.gamma_multiply(0.6));
+                painter.rect_filled(row, CornerRadius::ZERO, panel().gamma_multiply(0.6));
             }
 
-            painter.hline(grid.x_range(), top + TRACK_HEIGHT, Stroke::new(1.0, LINE.gamma_multiply(0.7)));
+            painter.hline(grid.x_range(), top + TRACK_HEIGHT, Stroke::new(1.0, line().gamma_multiply(0.7)));
         }
 
         // Beat and bar lines (beats only when there's room for them).
@@ -369,16 +370,16 @@ impl GillApp {
 
         for step in first..=last {
             if step.is_multiple_of(STEPS_PER_BAR as u64) {
-                painter.vline(state.x_of(step as f64), grid.top()..=bottom, Stroke::new(1.0, LINE_BRIGHT.gamma_multiply(0.8)));
+                painter.vline(state.x_of(step as f64), grid.top()..=bottom, Stroke::new(1.0, line_bright().gamma_multiply(0.8)));
             } else if show_beats && step.is_multiple_of(STEPS_PER_BEAT as u64) {
-                painter.vline(state.x_of(step as f64), grid.top()..=bottom, Stroke::new(1.0, LINE.gamma_multiply(0.7)));
+                painter.vline(state.x_of(step as f64), grid.top()..=bottom, Stroke::new(1.0, line().gamma_multiply(0.7)));
             }
         }
 
         // The end of the song, where it loops.
         if !self.project.clips.is_empty() {
             let x = state.x_of(self.project.end() as f64);
-            painter.vline(x, grid.top()..=bottom, Stroke::new(1.0, ACCENT.gamma_multiply(0.35)));
+            painter.vline(x, grid.top()..=bottom, Stroke::new(1.0, accent().gamma_multiply(0.35)));
         }
     }
 
@@ -397,7 +398,7 @@ impl GillApp {
             let muted = self.project.tracks.get(clip.track).is_some_and(|t| t.muted);
             let fade = |c: Color32| if muted { c.gamma_multiply(0.35) } else { c };
             let audio = matches!(clip.kind, ClipKind::Audio(_));
-            painter.rect_filled(rect, CornerRadius::same(4), fade(if audio { AUDIO_FILL } else { PATTERN_FILL }));
+            painter.rect_filled(rect, CornerRadius::same(4), fade(if audio { audio_fill() } else { pattern_fill() }));
             let body = Rect::from_min_max(pos2(rect.left(), rect.top() + 15.0), pos2(rect.right(), rect.bottom() - 3.0));
 
             match &clip.kind {
@@ -420,7 +421,7 @@ impl GillApp {
                                 painter.rect_filled(
                                     Rect::from_min_size(pos2(x + 1.0, body.top() + 2.0), vec2(width, body.height() - 4.0)),
                                     CornerRadius::same(1),
-                                    fade(ACCENT.gamma_multiply(0.85)),
+                                    fade(accent().gamma_multiply(0.85)),
                                 );
                             }
                         }
@@ -445,7 +446,7 @@ impl GillApp {
 
                             let level = overview[((frame / frames) * overview.len() as f64) as usize % overview.len()];
                             let h = level.sqrt() * half;
-                            painter.vline(x as f32 + 0.5, (middle - h)..=(middle + h), Stroke::new(1.0, fade(INPUT_WAVE)));
+                            painter.vline(x as f32 + 0.5, (middle - h)..=(middle + h), Stroke::new(1.0, fade(wave())));
                         }
                     }
                 }
@@ -454,7 +455,7 @@ impl GillApp {
             painter.rect_stroke(
                 rect,
                 CornerRadius::same(4),
-                Stroke::new(1.0, fade(if audio { INPUT_WAVE.gamma_multiply(0.7) } else { ACCENT })),
+                Stroke::new(1.0, fade(if audio { wave().gamma_multiply(0.7) } else { accent() })),
                 StrokeKind::Inside,
             );
 
@@ -465,7 +466,7 @@ impl GillApp {
                     Align2::LEFT_CENTER,
                     name,
                     mono_bold(10.0),
-                    fade(if audio { TEXT_DIM } else { ACCENT_BRIGHT }),
+                    fade(if audio { text_dim() } else { accent_bright() }),
                 );
             }
         }
@@ -473,8 +474,8 @@ impl GillApp {
 
     fn draw_ruler(&self, painter: &egui::Painter, ruler: Rect) {
         let state = &self.playlist;
-        painter.rect_filled(ruler, CornerRadius::ZERO, BACKGROUND);
-        painter.hline(ruler.x_range(), ruler.bottom() - 0.5, Stroke::new(1.0, LINE_BRIGHT));
+        painter.rect_filled(ruler, CornerRadius::ZERO, background());
+        painter.hline(ruler.x_range(), ruler.bottom() - 0.5, Stroke::new(1.0, line_bright()));
 
         // Bar numbers, thinned out when zoomed out.
         let bar_width = state.zoom * STEPS_PER_BAR as f32;
@@ -490,8 +491,8 @@ impl GillApp {
             let x = state.x_of((bar * STEPS_PER_BAR as u64) as f64);
 
             if x >= ruler.left() - 1.0 && x <= ruler.right() {
-                painter.vline(x, (ruler.bottom() - 7.0)..=ruler.bottom(), Stroke::new(1.0, TEXT_FAINT));
-                painter.text(pos2(x + 8.0, ruler.center().y - 2.0), Align2::LEFT_CENTER, format!("{}", bar + 1), mono(10.5), TEXT_DIM);
+                painter.vline(x, (ruler.bottom() - 7.0)..=ruler.bottom(), Stroke::new(1.0, text_faint()));
+                painter.text(pos2(x + 8.0, ruler.center().y - 2.0), Align2::LEFT_CENTER, format!("{}", bar + 1), mono(10.5), text_dim());
             }
         }
 
@@ -501,7 +502,11 @@ impl GillApp {
         if x >= ruler.left() - 6.0 && x <= ruler.right() {
             let tip = pos2(x, ruler.bottom() - 2.0);
             let marker = vec![pos2(x - 5.0, ruler.top() + 8.0), pos2(x + 5.0, ruler.top() + 8.0), tip];
-            painter.add(egui::Shape::convex_polygon(marker, if self.mode == PlayMode::Song { ACCENT } else { TEXT_FAINT }, Stroke::NONE));
+            painter.add(egui::Shape::convex_polygon(
+                marker,
+                if self.mode == PlayMode::Song { accent() } else { text_faint() },
+                Stroke::NONE,
+            ));
         }
     }
 
@@ -517,19 +522,19 @@ impl GillApp {
 
             let row = Rect::from_min_size(pos2(headers.left(), top), vec2(HEADER_WIDTH - 10.0, TRACK_HEIGHT)).shrink2(vec2(0.0, 3.0));
             let t = &self.project.tracks[track];
-            painter.rect_filled(row, CornerRadius::same(RADIUS), PANEL);
-            painter.rect_stroke(row, CornerRadius::same(RADIUS), Stroke::new(1.0, LINE), StrokeKind::Inside);
+            painter.rect_filled(row, CornerRadius::same(RADIUS), panel());
+            painter.rect_stroke(row, CornerRadius::same(RADIUS), Stroke::new(1.0, line()), StrokeKind::Inside);
 
             // The light mutes the track.
             let light = Rect::from_center_size(pos2(row.left() + 16.0, row.center().y), vec2(22.0, 22.0));
-            let lit = if t.muted { TEXT_FAINT.gamma_multiply(0.5) } else { ACCENT };
+            let lit = if t.muted { text_faint().gamma_multiply(0.5) } else { accent() };
             painter.circle_filled(light.center(), 4.5, lit);
             painter.text(
                 pos2(row.left() + 32.0, row.center().y),
                 Align2::LEFT_CENTER,
                 &t.name,
                 sans_medium(13.0),
-                if t.muted { TEXT_DIM } else { TEXT },
+                if t.muted { text_dim() } else { text() },
             );
 
             // The rest of the header: right-click to choose the mixer track its audio plays through.
@@ -546,7 +551,7 @@ impl GillApp {
                         Align2::RIGHT_CENTER,
                         format!("\u{2192}{route}"),
                         mono(10.0),
-                        ACCENT_BRIGHT,
+                        accent_bright(),
                     );
                 }
 
@@ -576,6 +581,3 @@ impl GillApp {
         }
     }
 }
-
-/// Audio clips' waveforms: the steel of AG-Tune's "sung" ring.
-const INPUT_WAVE: Color32 = Color32::from_rgb(0x9f, 0xb0, 0xc8);

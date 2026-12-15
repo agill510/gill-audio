@@ -39,7 +39,7 @@ pub fn mini_slider(
     let shown = changed.unwrap_or(value);
     let active = response.hovered() || response.dragged();
     let track = Rect::from_center_size(rect.center(), vec2(rect.width(), 4.0));
-    painter.rect_filled(track, CornerRadius::same(2), if active { LINE_BRIGHT } else { LINE });
+    painter.rect_filled(track, CornerRadius::same(2), if active { line_bright() } else { line() });
 
     let position = |v: f32| track.left() + (v - min) / span * track.width();
     let from = if bipolar { position((min + max) * 0.5) } else { track.left() };
@@ -47,14 +47,14 @@ pub fn mini_slider(
     painter.rect_filled(
         Rect::from_x_y_ranges(from.min(to)..=from.max(to), track.y_range()),
         CornerRadius::same(2),
-        if active { ACCENT_BRIGHT } else { ACCENT },
+        if active { accent_bright() } else { accent() },
     );
 
     if bipolar {
-        painter.vline(position((min + max) * 0.5), track.y_range().expand(3.0), Stroke::new(1.0, TEXT_FAINT));
+        painter.vline(position((min + max) * 0.5), track.y_range().expand(3.0), Stroke::new(1.0, text_faint()));
     }
 
-    painter.circle_filled(Pos2::new(to, track.center().y), if active { 5.0 } else { 4.0 }, TEXT);
+    painter.circle_filled(Pos2::new(to, track.center().y), if active { 5.0 } else { 4.0 }, theme::text());
     response.on_hover_text(format!("{}\nDrag to change · Shift for fine · double-click to reset", text(shown)));
     changed
 }
@@ -73,7 +73,7 @@ pub fn pan_text(pan: f32) -> String {
 pub fn chip(ui: &mut egui::Ui, label: &str, on: bool) -> egui::Response {
     let font = mono_bold(10.5);
     let text = theme::caption(label);
-    let galley = ui.fonts_mut(|f| f.layout_no_wrap(text, font, TEXT));
+    let galley = ui.fonts_mut(|f| f.layout_no_wrap(text, font, theme::text()));
     let size = vec2(galley.size().x + 20.0, 28.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let painter = ui.painter();
@@ -82,20 +82,20 @@ pub fn chip(ui: &mut egui::Ui, label: &str, on: bool) -> egui::Response {
         rect,
         CornerRadius::same(RADIUS),
         if on {
-            ACCENT_DEEP
+            accent_deep()
         } else if hovered {
-            RAISED
+            raised()
         } else {
-            PANEL
+            panel()
         },
     );
-    painter.rect_stroke(rect, CornerRadius::same(RADIUS), Stroke::new(1.0, if on { ACCENT } else { LINE_BRIGHT }), StrokeKind::Inside);
-    painter.galley(rect.center() - galley.size() * 0.5, galley, if on { ACCENT_BRIGHT } else { TEXT_DIM });
+    painter.rect_stroke(rect, CornerRadius::same(RADIUS), Stroke::new(1.0, if on { accent() } else { line_bright() }), StrokeKind::Inside);
+    painter.galley(rect.center() - galley.size() * 0.5, galley, if on { accent_bright() } else { text_dim() });
     response
 }
 
 pub fn caption(ui: &mut egui::Ui, text: &str) {
-    ui.label(egui::RichText::new(theme::caption(text)).font(mono(10.5)).color(TEXT_DIM));
+    ui.label(egui::RichText::new(theme::caption(text)).font(mono(10.5)).color(text_dim()));
 }
 
 pub fn elide(text: &str, max: usize) -> String {
@@ -154,28 +154,28 @@ pub fn knob(ui: &mut egui::Ui, id: egui::Id, info: &gill_engine::gill_dsp::Param
         let steps = ((to - from).abs() * 48.0).ceil().max(2.0) as usize;
         (0..=steps).map(|k| from + (to - from) * k as f32 / steps as f32).map(|a| center + r * vec2(a.cos(), a.sin())).collect()
     };
-    painter.add(egui::Shape::line(arc(angle(0.0), angle(1.0), radius), Stroke::new(3.0, LINE_BRIGHT)));
+    painter.add(egui::Shape::line(arc(angle(0.0), angle(1.0), radius), Stroke::new(3.0, line_bright())));
     let bipolar = info.min < 0.0 && info.max > 0.0 && !info.is_discrete();
     let from = if bipolar { info.to_normalized(0.0) } else { 0.0 };
 
     if (position - from).abs() > 1e-3 {
         let color = if !enabled {
-            TEXT_FAINT
+            text_faint()
         } else if active {
-            ACCENT_BRIGHT
+            accent_bright()
         } else {
-            ACCENT
+            accent()
         };
         painter.add(egui::Shape::line(arc(angle(from.min(position)), angle(from.max(position)), radius), Stroke::new(3.0, color)));
     }
 
-    painter.circle_filled(center, radius - 7.0, if active { RAISED } else { PANEL });
-    painter.circle_stroke(center, radius - 7.0, Stroke::new(1.0, LINE_BRIGHT));
+    painter.circle_filled(center, radius - 7.0, if active { raised() } else { panel() });
+    painter.circle_stroke(center, radius - 7.0, Stroke::new(1.0, line_bright()));
     let a = angle(position);
     let pointer = vec2(a.cos(), a.sin());
     painter.line_segment(
         [center + pointer * (radius - 19.0), center + pointer * (radius - 10.0)],
-        Stroke::new(2.5, if enabled { TEXT } else { TEXT_FAINT }),
+        Stroke::new(2.5, if enabled { text() } else { text_faint() }),
     );
 
     painter.text(
@@ -183,14 +183,14 @@ pub fn knob(ui: &mut egui::Ui, id: egui::Id, info: &gill_engine::gill_dsp::Param
         egui::Align2::CENTER_CENTER,
         theme::caption(info.name),
         mono(10.0),
-        if enabled { TEXT_DIM } else { TEXT_FAINT },
+        if enabled { text_dim() } else { text_faint() },
     );
     painter.text(
         egui::pos2(rect.center().x, rect.bottom() - 9.0),
         egui::Align2::CENTER_CENTER,
         info.format(shown),
         sans_medium(13.0),
-        if enabled { TEXT } else { TEXT_FAINT },
+        if enabled { text() } else { text_faint() },
     );
 
     if enabled {
@@ -202,7 +202,7 @@ pub fn knob(ui: &mut egui::Ui, id: egui::Id, info: &gill_engine::gill_dsp::Param
 
 /// A vertical level bar: `fill` is 0..1 from the bottom (or from the top when `from_top`).
 pub fn level_bar(painter: &egui::Painter, rect: Rect, fill: f32, color: Color32, from_top: bool) {
-    painter.rect_filled(rect, CornerRadius::same(3), LINE);
+    painter.rect_filled(rect, CornerRadius::same(3), line());
     let height = rect.height() * fill.clamp(0.0, 1.0);
 
     if height > 0.5 {

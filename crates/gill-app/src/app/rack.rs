@@ -1,6 +1,6 @@
 //! The channel rack: a row per channel, with the current pattern's steps.
 
-use eframe::egui::{self, Align2, Color32, CornerRadius, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
+use eframe::egui::{self, Align2, CornerRadius, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use gill_engine::engine::{PlayMode, STEPS_PER_BAR, STEPS_PER_BEAT};
 use gill_engine::{Command, MASTER};
 
@@ -36,9 +36,7 @@ enum Action {
 impl GillApp {
     pub(super) fn channel_rack(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(theme::caption("Channel rack")).font(mono(11.0)).color(TEXT_DIM));
-            ui.add_space(10.0);
-            ui.label(egui::RichText::new(&self.project.pattern().name).font(sans_medium(14.0)).color(TEXT));
+            ui.label(egui::RichText::new(&self.project.pattern().name).font(sans_medium(14.0)).color(text()));
             ui.add_space(14.0);
 
             // This pattern's length.
@@ -63,14 +61,14 @@ impl GillApp {
         if self.project.channels.is_empty() {
             let rect = ui.available_rect_before_wrap();
             let painter = ui.painter();
-            painter.rect_stroke(rect.shrink(1.0), CornerRadius::same(10), Stroke::new(1.0, LINE), StrokeKind::Inside);
-            painter.text(rect.center() - vec2(0.0, 12.0), Align2::CENTER_CENTER, "Drop your samples here", sans_medium(18.0), TEXT_DIM);
+            painter.rect_stroke(rect.shrink(1.0), CornerRadius::same(10), Stroke::new(1.0, line()), StrokeKind::Inside);
+            painter.text(rect.center() - vec2(0.0, 12.0), Align2::CENTER_CENTER, "Drop your samples here", sans_medium(18.0), text_dim());
             painter.text(
                 rect.center() + vec2(0.0, 16.0),
                 Align2::CENTER_CENTER,
                 "kicks, snares, hats, 808s… or click + Add samples",
                 sans(13.5),
-                TEXT_FAINT,
+                text_faint(),
             );
             return;
         }
@@ -125,7 +123,7 @@ impl GillApp {
                 // The channel's sample becomes the playlist's brush: click to place it as audio clips.
                 let sample = self.project.channels[i].sample.clone();
                 self.playlist.brush = Some(crate::project::ClipKind::Audio(sample));
-                self.view = super::View::Playlist;
+                self.show_window(super::View::Playlist);
             }
             Action::Route(i, track) => {
                 self.project.channels[i].route = track;
@@ -159,11 +157,12 @@ impl GillApp {
         // Activity light: lights with each hit; click to mute.
         let light = Rect::from_min_size(pos2(x, row.top()), vec2(LIGHT_WIDTH, ROW_HEIGHT));
         let response = ui.interact(light, ui.scope_id().with(("light", index)), Sense::click());
-        let lit = if channel.muted { TEXT_FAINT.gamma_multiply(0.5) } else { lerp_color(LINE_BRIGHT, ACCENT_BRIGHT, channel.level.sqrt()) };
+        let lit =
+            if channel.muted { text_faint().gamma_multiply(0.5) } else { lerp_color(line_bright(), accent_bright(), channel.level.sqrt()) };
         painter.circle_filled(light.center(), 5.0, lit);
 
         if channel.muted {
-            painter.circle_stroke(light.center(), 5.0, Stroke::new(1.0, TEXT_FAINT));
+            painter.circle_stroke(light.center(), 5.0, Stroke::new(1.0, text_faint()));
         }
 
         if response.on_hover_text(if channel.muted { "Muted: click to unmute" } else { "Click to mute" }).clicked() {
@@ -176,11 +175,11 @@ impl GillApp {
         let name_rect = Rect::from_min_size(pos2(x, row.top()), vec2(NAME_WIDTH, ROW_HEIGHT));
         let response = ui.interact(name_rect, ui.scope_id().with(("name", index)), Sense::click());
         let hovered = response.hovered();
-        painter.rect_filled(name_rect, CornerRadius::same(RADIUS), if hovered { RAISED } else { PANEL });
+        painter.rect_filled(name_rect, CornerRadius::same(RADIUS), if hovered { raised() } else { panel() });
         painter.rect_stroke(
             name_rect,
             CornerRadius::same(RADIUS),
-            Stroke::new(1.0, if hovered { LINE_BRIGHT.gamma_multiply(1.4) } else { LINE }),
+            Stroke::new(1.0, if hovered { line_bright().gamma_multiply(1.4) } else { line() }),
             StrokeKind::Inside,
         );
         painter.text(
@@ -188,14 +187,14 @@ impl GillApp {
             Align2::LEFT_CENTER,
             elide(&channel.name, 21),
             sans_medium(13.5),
-            if channel.muted { TEXT_DIM } else { TEXT },
+            if channel.muted { text_dim() } else { text() },
         );
         painter.text(
             pos2(name_rect.right() - 10.0, name_rect.center().y),
             Align2::RIGHT_CENTER,
             format!("{}", index + 1),
             mono(10.0),
-            TEXT_FAINT,
+            text_faint(),
         );
 
         if response.clicked() {
@@ -249,14 +248,14 @@ impl GillApp {
         let route_rect = Rect::from_min_size(pos2(x, row.top() + 4.0), vec2(ROUTE_WIDTH, ROW_HEIGHT - 8.0));
         let route = self.project.channels[index].route;
         let response = ui.interact(route_rect, ui.scope_id().with(("route", index)), Sense::click());
-        painter.rect_filled(route_rect, CornerRadius::same(4), if response.hovered() { RAISED } else { BACKGROUND });
-        painter.rect_stroke(route_rect, CornerRadius::same(4), Stroke::new(1.0, LINE_BRIGHT), StrokeKind::Inside);
+        painter.rect_filled(route_rect, CornerRadius::same(4), if response.hovered() { raised() } else { background() });
+        painter.rect_stroke(route_rect, CornerRadius::same(4), Stroke::new(1.0, line_bright()), StrokeKind::Inside);
         painter.text(
             route_rect.center(),
             Align2::CENTER_CENTER,
             if route == MASTER { "M".into() } else { format!("{route}") },
             mono_bold(11.0),
-            if route == MASTER { TEXT_DIM } else { ACCENT_BRIGHT },
+            if route == MASTER { text_dim() } else { accent_bright() },
         );
         route_menu(&response, &self.project.mixer, route, |track| actions.push(Action::Route(index, track)));
         response.on_hover_text(format!("Plays through: {}\nClick to choose a mixer track", self.project.mixer[route].name));
@@ -278,21 +277,21 @@ impl GillApp {
             let current = playhead == Some(step);
 
             let fill = if on {
-                if current { ACCENT_BRIGHT } else { ACCENT }
+                if current { accent_bright() } else { accent() }
             } else if response.hovered() {
-                RAISED
+                raised()
             } else if beat {
-                PANEL
+                panel()
             } else {
-                Color32::from_rgb(0x0f, 0x14, 0x1c)
+                well()
             };
 
             painter.rect_filled(rect, CornerRadius::same(4), fill);
 
             if current {
-                painter.rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.5, ACCENT_BRIGHT), StrokeKind::Inside);
+                painter.rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.5, accent_bright()), StrokeKind::Inside);
             } else if !on {
-                painter.rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, LINE), StrokeKind::Inside);
+                painter.rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, line()), StrokeKind::Inside);
             }
 
             // Click a step to flip it; keep the button down and sweep to paint the same state.
@@ -314,7 +313,7 @@ impl GillApp {
 /// A menu of the mixer's tracks, opened by clicking `response`; `choose` gets the one picked.
 pub(super) fn route_menu(response: &egui::Response, mixer: &[MixerTrackUi], current: usize, mut choose: impl FnMut(usize)) {
     egui::Popup::menu(response).show(|ui| {
-        ui.label(egui::RichText::new(theme::caption("Play through")).font(mono(10.5)).color(TEXT_DIM));
+        ui.label(egui::RichText::new(theme::caption("Play through")).font(mono(10.5)).color(text_dim()));
         egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
             for (i, track) in mixer.iter().enumerate() {
                 let label = if i == MASTER { track.name.clone() } else { format!("{i:>2}  {}", track.name) };

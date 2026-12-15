@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use eframe::egui::{self, Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
+use eframe::egui::{self, Align2, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use gill_engine::Command;
 use gill_engine::gill_dsp::convolver::{self, PreparedIr};
 use gill_engine::gill_dsp::{Kind, ParamInfo, Unit, compressor, delay, eq};
@@ -80,7 +80,7 @@ impl GillApp {
             let mut is_open = true;
             let mut actions = Vec::new();
 
-            egui::Window::new(egui::RichText::new(title).font(mono(11.0)).color(TEXT_DIM))
+            egui::Window::new(egui::RichText::new(title).font(mono(11.0)).color(text_dim()))
                 .id(id)
                 .open(&mut is_open)
                 .collapsible(false)
@@ -88,8 +88,8 @@ impl GillApp {
                 .default_pos(pos2(160.0 + 28.0 * slot as f32, 110.0 + 22.0 * (track % 6) as f32))
                 .frame(
                     egui::Frame::new()
-                        .fill(BACKGROUND)
-                        .stroke(Stroke::new(1.0, LINE_BRIGHT))
+                        .fill(background())
+                        .stroke(Stroke::new(1.0, line_bright()))
                         .corner_radius(CornerRadius::same(10))
                         .inner_margin(egui::Margin::symmetric(22, 16)),
                 )
@@ -224,7 +224,7 @@ fn effect_contents(ui: &mut egui::Ui, effect: &EffectUi, tempo: f64, actions: &m
 
                 let text =
                     effect.custom_ir.as_deref().map_or_else(|| "No custom space loaded".to_owned(), |name| format!("Custom: {name}"));
-                ui.label(egui::RichText::new(text).font(mono(10.5)).color(TEXT_FAINT));
+                ui.label(egui::RichText::new(text).font(mono(10.5)).color(text_faint()));
             });
             ui.add_space(8.0);
             controls(ui, effect, &(1..convolver::PARAMS.len()).collect::<Vec<_>>(), actions);
@@ -239,7 +239,7 @@ fn effect_contents(ui: &mut egui::Ui, effect: &EffectUi, tempo: f64, actions: &m
                 time,
                 if synced { format!(" at {tempo:.0} BPM") } else { String::new() }
             );
-            ui.label(egui::RichText::new(text).font(mono(10.5)).color(TEXT_FAINT));
+            ui.label(egui::RichText::new(text).font(mono(10.5)).color(text_faint()));
         }
         kind => controls(ui, effect, &(0..kind.params().len()).collect::<Vec<_>>(), actions),
     }
@@ -252,12 +252,12 @@ fn header(ui: &mut egui::Ui, effect: &EffectUi, actions: &mut Vec<Action>) {
         let galley = {
             let mut job = egui::text::LayoutJob::default();
             let format = |color| egui::TextFormat { font_id: sans_semibold(22.0), color, extra_letter_spacing: 3.0, ..Default::default() };
-            job.append("AG", 0.0, format(ACCENT));
-            job.append(&name[2..].to_uppercase(), 0.0, format(TEXT));
+            job.append("AG", 0.0, format(accent()));
+            job.append(&name[2..].to_uppercase(), 0.0, format(text()));
             ui.fonts_mut(|f| f.layout_job(job))
         };
         let (rect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
-        ui.painter().galley(rect.min, galley, TEXT);
+        ui.painter().galley(rect.min, galley, text());
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.button("Reset").on_hover_text("Every setting back to its default").clicked() {
@@ -271,7 +271,7 @@ fn header(ui: &mut egui::Ui, effect: &EffectUi, actions: &mut Vec<Action>) {
     });
 
     let (line, _) = ui.allocate_exact_size(vec2(ui.available_width().max(1.0), 9.0), Sense::hover());
-    ui.painter().hline(line.x_range(), line.bottom(), Stroke::new(1.0, LINE));
+    ui.painter().hline(line.x_range(), line.bottom(), Stroke::new(1.0, theme::line()));
 }
 
 /// The given parameters: switches and short choices as chips first, then knobs in rows.
@@ -329,7 +329,7 @@ fn choice(ui: &mut egui::Ui, id: egui::Id, info: &ParamInfo, value: f32, enabled
                 return;
             }
 
-            ui.label(egui::RichText::new(theme::caption(info.name)).font(mono(10.0)).color(TEXT_DIM));
+            ui.label(egui::RichText::new(theme::caption(info.name)).font(mono(10.0)).color(text_dim()));
             let selected = value.round().max(0.0) as usize;
 
             if info.choices.len() <= 6 {
@@ -375,23 +375,23 @@ fn db_y(rect: Rect, db: f32) -> f32 {
 fn eq_contents(ui: &mut egui::Ui, effect: &EffectUi, actions: &mut Vec<Action>) {
     let (frame, _) = ui.allocate_exact_size(vec2(680.0, 250.0), Sense::hover());
     let painter = ui.painter_at(frame);
-    painter.rect_filled(frame, CornerRadius::same(10), Color32::from_rgb(0x09, 0x0c, 0x10));
-    painter.rect_stroke(frame, CornerRadius::same(10), Stroke::new(1.0, LINE), StrokeKind::Inside);
+    painter.rect_filled(frame, CornerRadius::same(10), well());
+    painter.rect_stroke(frame, CornerRadius::same(10), Stroke::new(1.0, line()), StrokeKind::Inside);
     let plot = Rect::from_min_max(frame.min + vec2(44.0, 16.0), frame.max - vec2(16.0, 28.0));
 
     // Grid.
     for freq in [50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10_000.0] {
         let x = freq_x(plot, freq);
-        painter.vline(x, plot.y_range(), Stroke::new(1.0, LINE));
+        painter.vline(x, plot.y_range(), Stroke::new(1.0, line()));
         let label = if freq >= 1000.0 { format!("{}k", freq / 1000.0) } else { format!("{freq}") };
-        painter.text(pos2(x, plot.bottom() + 12.0), Align2::CENTER_CENTER, label, mono(10.0), TEXT_FAINT);
+        painter.text(pos2(x, plot.bottom() + 12.0), Align2::CENTER_CENTER, label, mono(10.0), text_faint());
     }
 
     for db in [-12.0f32, -6.0, 0.0, 6.0, 12.0] {
         let y = db_y(plot, db);
-        painter.hline(plot.x_range(), y, Stroke::new(1.0, if db == 0.0 { LINE_BRIGHT } else { LINE }));
+        painter.hline(plot.x_range(), y, Stroke::new(1.0, if db == 0.0 { line_bright() } else { line() }));
         let label = if db > 0.0 { format!("+{db}") } else { format!("{db}").replace('-', "\u{2212}") };
-        painter.text(pos2(frame.left() + 14.0, y), Align2::LEFT_CENTER, label, mono(10.0), TEXT_FAINT);
+        painter.text(pos2(frame.left() + 14.0, y), Align2::LEFT_CENTER, label, mono(10.0), text_faint());
     }
 
     // The curve, filled toward 0 dB.
@@ -406,11 +406,11 @@ fn eq_contents(ui: &mut egui::Ui, effect: &EffectUi, actions: &mut Vec<Action>) 
 
         for pair in points.windows(2) {
             let quad = vec![pos2(pair[0].x, zero), pair[0], pair[1], pos2(pair[1].x, zero)];
-            painter.add(egui::Shape::convex_polygon(quad, ACCENT.gamma_multiply(0.07), Stroke::NONE));
+            painter.add(egui::Shape::convex_polygon(quad, accent().gamma_multiply(0.07), Stroke::NONE));
         }
 
-        painter.add(egui::Shape::line(points.clone(), Stroke::new(5.0, ACCENT.gamma_multiply(0.18))));
-        painter.add(egui::Shape::line(points, Stroke::new(2.0, ACCENT_BRIGHT)));
+        painter.add(egui::Shape::line(points.clone(), Stroke::new(5.0, accent().gamma_multiply(0.18))));
+        painter.add(egui::Shape::line(points, Stroke::new(2.0, accent_bright())));
     }
 
     // The band handles: drag to move, scroll for Q, click to pick, double-click for 0 dB.
@@ -466,19 +466,19 @@ fn eq_contents(ui: &mut egui::Ui, effect: &EffectUi, actions: &mut Vec<Action>) 
         let hot = response.hovered() || response.dragged();
 
         if selected || hot {
-            painter.circle_filled(center, 15.0, ACCENT.gamma_multiply(0.2));
+            painter.circle_filled(center, 15.0, accent().gamma_multiply(0.2));
         }
 
         let fill = if !on {
-            PANEL
+            panel()
         } else if selected {
-            ACCENT_BRIGHT
+            accent_bright()
         } else {
-            ACCENT
+            accent()
         };
         painter.circle_filled(center, if selected { 11.0 } else { 9.5 }, fill);
-        painter.circle_stroke(center, if selected { 11.0 } else { 9.5 }, Stroke::new(1.5, if on { BACKGROUND } else { TEXT_FAINT }));
-        painter.text(center, Align2::CENTER_CENTER, format!("{}", k + 1), mono_bold(10.0), if on { BACKGROUND } else { TEXT_DIM });
+        painter.circle_stroke(center, if selected { 11.0 } else { 9.5 }, Stroke::new(1.5, if on { background() } else { text_faint() }));
+        painter.text(center, Align2::CENTER_CENTER, format!("{}", k + 1), mono_bold(10.0), if on { background() } else { text_dim() });
         response.on_hover_text(format!("{}\nDrag to move · scroll for Q · double-click for 0 dB", band.name));
     }
 
@@ -547,8 +547,8 @@ fn dynamics_display(ui: &mut egui::Ui, effect: &EffectUi, curve: bool) {
         if curve {
             let (frame, _) = ui.allocate_exact_size(vec2(230.0, 230.0), Sense::hover());
             let painter = ui.painter_at(frame);
-            painter.rect_filled(frame, CornerRadius::same(10), Color32::from_rgb(0x09, 0x0c, 0x10));
-            painter.rect_stroke(frame, CornerRadius::same(10), Stroke::new(1.0, LINE), StrokeKind::Inside);
+            painter.rect_filled(frame, CornerRadius::same(10), well());
+            painter.rect_stroke(frame, CornerRadius::same(10), Stroke::new(1.0, line()), StrokeKind::Inside);
             let plot = frame.shrink(22.0);
             let to_point = |input: f32, output: f32| {
                 pos2(plot.left() + (input + 60.0) / 60.0 * plot.width(), plot.bottom() - (output + 60.0) / 60.0 * plot.height())
@@ -556,11 +556,11 @@ fn dynamics_display(ui: &mut egui::Ui, effect: &EffectUi, curve: bool) {
 
             for db in [-48.0, -36.0, -24.0, -12.0] {
                 let p = to_point(db, db);
-                painter.vline(p.x, plot.y_range(), Stroke::new(1.0, LINE));
-                painter.hline(plot.x_range(), p.y, Stroke::new(1.0, LINE));
+                painter.vline(p.x, plot.y_range(), Stroke::new(1.0, line()));
+                painter.hline(plot.x_range(), p.y, Stroke::new(1.0, line()));
             }
 
-            painter.line_segment([to_point(-60.0, -60.0), to_point(0.0, 0.0)], Stroke::new(1.0, LINE_BRIGHT));
+            painter.line_segment([to_point(-60.0, -60.0), to_point(0.0, 0.0)], Stroke::new(1.0, line_bright()));
             let [threshold, ratio, knee] = [0, 1, 2].map(|i| effect.values[i]);
             let points: Vec<Pos2> = (0..=120)
                 .map(|k| {
@@ -568,11 +568,11 @@ fn dynamics_display(ui: &mut egui::Ui, effect: &EffectUi, curve: bool) {
                     to_point(input, compressor::static_curve(input, threshold, ratio, knee))
                 })
                 .collect();
-            painter.add(egui::Shape::line(points, Stroke::new(2.0, ACCENT_BRIGHT)));
+            painter.add(egui::Shape::line(points, Stroke::new(2.0, accent_bright())));
             let threshold_x = to_point(threshold, threshold).x;
             painter.add(egui::Shape::dashed_line(
                 &[pos2(threshold_x, plot.top()), pos2(threshold_x, plot.bottom())],
-                Stroke::new(1.0, TEXT_FAINT),
+                Stroke::new(1.0, text_faint()),
                 4.0,
                 4.0,
             ));
@@ -582,12 +582,12 @@ fn dynamics_display(ui: &mut egui::Ui, effect: &EffectUi, curve: bool) {
 
             if input > -60.0 {
                 let p = to_point(input.min(0.0), compressor::static_curve(input.min(0.0), threshold, ratio, knee));
-                painter.circle_filled(p, 9.0, ACCENT.gamma_multiply(0.25));
-                painter.circle_filled(p, 5.0, TEXT);
+                painter.circle_filled(p, 9.0, accent().gamma_multiply(0.25));
+                painter.circle_filled(p, 5.0, text());
             }
 
-            painter.text(frame.left_top() + vec2(10.0, 10.0), Align2::LEFT_TOP, "OUT", mono(10.0), TEXT_FAINT);
-            painter.text(frame.right_bottom() - vec2(10.0, 8.0), Align2::RIGHT_BOTTOM, "IN", mono(10.0), TEXT_FAINT);
+            painter.text(frame.left_top() + vec2(10.0, 10.0), Align2::LEFT_TOP, "OUT", mono(10.0), text_faint());
+            painter.text(frame.right_bottom() - vec2(10.0, 8.0), Align2::RIGHT_BOTTOM, "IN", mono(10.0), text_faint());
             ui.add_space(24.0);
         }
 
@@ -597,9 +597,9 @@ fn dynamics_display(ui: &mut egui::Ui, effect: &EffectUi, curve: bool) {
         let painter = ui.painter_at(area);
 
         for (k, (label, fill, color, from_top)) in [
-            ("IN", meter_position(input), Color32::from_rgb(0x9f, 0xb0, 0xc8), false),
-            ("GR", (reduction / 24.0).clamp(0.0, 1.0), ACCENT, true),
-            ("OUT", meter_position(output), Color32::from_rgb(0xc0, 0xc8, 0xd2), false),
+            ("IN", meter_position(input), wave(), false),
+            ("GR", (reduction / 24.0).clamp(0.0, 1.0), accent(), true),
+            ("OUT", meter_position(output), volume_bright(), false),
         ]
         .into_iter()
         .enumerate()
@@ -607,20 +607,20 @@ fn dynamics_display(ui: &mut egui::Ui, effect: &EffectUi, curve: bool) {
             let x = area.left() + 16.0 + k as f32 * 46.0;
             let bar = Rect::from_min_max(pos2(x, area.top() + 6.0), pos2(x + 18.0, area.bottom() - 24.0));
             level_bar(&painter, bar, fill, color, from_top);
-            painter.text(pos2(bar.center().x, area.bottom() - 9.0), Align2::CENTER_CENTER, label, mono(10.0), TEXT_DIM);
+            painter.text(pos2(bar.center().x, area.bottom() - 9.0), Align2::CENTER_CENTER, label, mono(10.0), text_dim());
         }
 
         ui.add_space(20.0);
         ui.vertical(|ui| {
             ui.add_space(10.0);
-            ui.label(egui::RichText::new(theme::caption("Gain reduction")).font(mono(10.5)).color(TEXT_DIM));
+            ui.label(egui::RichText::new(theme::caption("Gain reduction")).font(mono(10.5)).color(text_dim()));
             let text = if reduction > 0.05 { format!("\u{2212}{reduction:.1} dB") } else { "0.0 dB".into() };
-            ui.add(egui::Label::new(egui::RichText::new(text).font(sans(36.0)).color(ACCENT_BRIGHT)).extend());
+            ui.add(egui::Label::new(egui::RichText::new(text).font(sans(36.0)).color(accent_bright())).extend());
             ui.add_space(16.0);
             let (label, index) = if curve { ("Threshold", compressor::p::THRESHOLD) } else { ("Ceiling", 1) };
             let info = effect.kind.params()[index];
-            ui.label(egui::RichText::new(theme::caption(label)).font(mono(10.5)).color(TEXT_DIM));
-            ui.add(egui::Label::new(egui::RichText::new(info.format(effect.values[index])).font(sans(36.0)).color(TEXT)).extend());
+            ui.label(egui::RichText::new(theme::caption(label)).font(mono(10.5)).color(text_dim()));
+            ui.add(egui::Label::new(egui::RichText::new(info.format(effect.values[index])).font(sans(36.0)).color(theme::text())).extend());
         });
     });
 }

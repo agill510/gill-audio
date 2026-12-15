@@ -155,6 +155,8 @@ pub struct Shared {
     pub sample_rate: u32,
     playing: AtomicBool,
     step: AtomicUsize,
+    /// How far into the current step playback is, 0..1 (f32 bits).
+    step_fraction: AtomicU32,
     /// Highest share of the time budget used by one audio callback since the UI last looked (f32 bits).
     load: AtomicU32,
     /// Highest level each channel produced since the UI last looked (f32 bits).
@@ -173,6 +175,11 @@ impl Shared {
     /// The step playing now: within the pattern in pattern mode, from the song's start in song mode.
     pub fn step(&self) -> usize {
         self.step.load(Ordering::Relaxed)
+    }
+
+    /// Where playback is, in steps with their fraction: for a clock that moves smoothly.
+    pub fn position(&self) -> f64 {
+        self.step() as f64 + f32::from_bits(self.step_fraction.load(Ordering::Relaxed)) as f64
     }
 
     /// Peak audio-thread load since the last call: 1.0 means a callback took all of its time.
@@ -313,6 +320,7 @@ pub fn new(sample_rate: u32) -> (EngineHandle, Engine) {
         sample_rate,
         playing: AtomicBool::new(false),
         step: AtomicUsize::new(0),
+        step_fraction: AtomicU32::new(0),
         load: AtomicU32::new(0),
         channel_peak: (0..MAX_CHANNELS).map(|_| AtomicU32::new(0)).collect(),
         track_peak: (0..MIXER_TRACKS).map(|_| [AtomicU32::new(0), AtomicU32::new(0)]).collect(),
@@ -427,6 +435,8 @@ impl Engine {
         }
 
         self.shared.step.store(self.step as usize, Ordering::Relaxed);
+        let fraction = if self.playing { (self.into_step / self.step_frames()).clamp(0.0, 0.999_999) as f32 } else { 0.0 };
+        self.shared.step_fraction.store(fraction.to_bits(), Ordering::Relaxed);
         self.shared.playing.store(self.playing, Ordering::Relaxed);
 
         if frames > 0 {

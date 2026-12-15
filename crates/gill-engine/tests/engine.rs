@@ -297,6 +297,7 @@ fn reports_position_and_load() {
     handle.send(Command::Play);
     render(&mut engine, 6000 * 5 + 10, 256);
     assert_eq!(handle.shared.step(), 5);
+    assert!((handle.shared.position() - (5.0 + 10.0 / 6000.0)).abs() < 1e-4, "{}", handle.shared.position());
     assert!(handle.shared.take_load() > 0.0);
     assert_eq!(handle.shared.take_load(), 0.0, "reading the load resets it");
 }

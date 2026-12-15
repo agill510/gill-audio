@@ -23,11 +23,46 @@ use crate::widgets::{caption, chip};
 
 const AUDIO_EXTENSIONS: &[&str] = &["wav", "aif", "aiff", "flac", "mp3", "ogg", "m4a", "caf"];
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// The app's windows (modules), which open, minimise and close on their own.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum View {
-    Playlist,
-    Rack,
-    Mixer,
+    Playlist = 0,
+    Rack = 1,
+    Mixer = 2,
+}
+
+impl View {
+    const ALL: [View; 3] = [View::Playlist, View::Rack, View::Mixer];
+
+    fn title(self) -> &'static str {
+        match self {
+            View::Playlist => "Playlist",
+            View::Rack => "Channel rack",
+            View::Mixer => "Mixer",
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            View::Playlist => "F5",
+            View::Rack => "F6",
+            View::Mixer => "F9",
+        }
+    }
+}
+
+/// Which windows are open, and one to bring to the front.
+struct Windows {
+    open: [bool; 3],
+    front: Option<View>,
+    /// Bumped by View > Arrange windows: new ids, so every window starts again where it opens first.
+    generation: u64,
+}
+
+impl Windows {
+    fn layer(&self, view: View) -> egui::LayerId {
+        egui::LayerId::new(egui::Order::Middle, egui::Id::unique(("module-window", view as usize, self.generation)))
+    }
 }
 
 /// Where a file being loaded is going.
@@ -63,7 +98,9 @@ pub struct GillApp {
     metronome: bool,
     playing: bool,
     mode: PlayMode,
+    /// The window used last (for the status bar's hints).
     view: View,
+    windows: Windows,
     /// Where song playback starts (the marker on the playlist's ruler), in steps.
     position: u64,
     loaded_tx: Sender<Loaded>,
@@ -84,6 +121,8 @@ pub struct GillApp {
     focus_effect: Option<(usize, usize)>,
     /// The mixer track whose effects, pan, mute and solo the mixer's panel shows.
     selected_track: usize,
+    /// An effect being dragged to another slot: its track and slot.
+    fx_drag: Option<(usize, usize)>,
 }
 
 impl GillApp {
@@ -98,6 +137,7 @@ impl GillApp {
             playing: false,
             mode: PlayMode::Pattern(0),
             view: View::Rack,
+            windows: Windows { open: [true, true, false], front: Some(View::Rack), generation: 0 },
             position: 0,
             loaded_tx,
             loaded_rx,
@@ -111,6 +151,7 @@ impl GillApp {
             open_effects: Vec::new(),
             focus_effect: None,
             selected_track: MASTER,
+            fx_drag: None,
         };
 
         app.send(Command::SetTempo(app.tempo));
@@ -330,15 +371,15 @@ impl eframe::App for GillApp {
             }
 
             if key(egui::Key::F5) {
-                self.view = View::Playlist;
+                self.toggle_window(View::Playlist);
             }
 
             if key(egui::Key::F6) {
-                self.view = View::Rack;
+                self.toggle_window(View::Rack);
             }
 
             if key(egui::Key::F9) {
-                self.view = View::Mixer;
+                self.toggle_window(View::Mixer);
             }
 
             // Escape closes the effect window opened last.
@@ -356,9 +397,12 @@ impl eframe::App for GillApp {
         });
 
         if !dropped.is_empty() {
-            let destination = match (self.view, drop_point.and_then(|p| self.playlist.cell_at(p))) {
-                (View::Playlist, Some((track, step))) => Destination::Clip { track, start: self.playlist.snap_down(step) },
-                _ => Destination::Channel(None),
+            // Onto the playlist only where it's the window on top.
+            let on_playlist = drop_point
+                .filter(|&p| self.windows.open[View::Playlist as usize] && ctx.layer_id_at(p) == Some(self.windows.layer(View::Playlist)));
+            let destination = match on_playlist.and_then(|p| self.playlist.cell_at(p)) {
+                Some((track, step)) => Destination::Clip { track, start: self.playlist.snap_down(step) },
+                None => Destination::Channel(None),
             };
             self.load_files(dropped, destination, &ctx);
         }
@@ -379,25 +423,42 @@ impl eframe::App for GillApp {
             }
         }
 
+        egui::Panel::top("menu")
+            .exact_size(28.0)
+            .frame(egui::Frame::new().fill(panel()).inner_margin(egui::Margin::symmetric(12, 0)))
+            .show(ui, |ui| self.menu_bar(ui));
+
         egui::Panel::top("transport")
             .exact_size(64.0)
-            .frame(egui::Frame::new().fill(BACKGROUND).inner_margin(egui::Margin::symmetric(20, 0)))
+            .frame(egui::Frame::new().fill(background()).inner_margin(egui::Margin::symmetric(20, 0)))
             .show(ui, |ui| self.transport_bar(ui));
 
         egui::Panel::bottom("status")
             .exact_size(28.0)
-            .frame(egui::Frame::new().fill(BACKGROUND).inner_margin(egui::Margin::symmetric(20, 0)))
+            .frame(egui::Frame::new().fill(background()).inner_margin(egui::Margin::symmetric(20, 0)))
             .show(ui, |ui| self.status_bar(ui));
 
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(BACKGROUND).inner_margin(egui::Margin::symmetric(20, 16))).show(
-            ui,
-            |ui| match self.view {
-                View::Rack => self.channel_rack(ui),
-                View::Playlist => self.playlist_view(ui),
-                View::Mixer => self.mixer_view(ui),
-            },
-        );
+        // The desk the windows sit on.
+        let desk = egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(well()))
+            .show(ui, |ui| {
+                let rect = ui.max_rect();
 
+                if !self.windows.open.iter().any(|&o| o) {
+                    ui.painter().text(
+                        rect.center(),
+                        Align2::CENTER_CENTER,
+                        "Open a window from View, or press F5, F6 or F9",
+                        sans(14.0),
+                        text_faint(),
+                    );
+                }
+
+                rect
+            })
+            .inner;
+
+        self.module_windows(&ctx, desk);
         self.effect_windows(&ctx);
 
         if self.song_dirty {
@@ -428,7 +489,7 @@ impl GillApp {
     fn transport_bar(&mut self, ui: &mut egui::Ui) {
         let rect = ui.max_rect();
         let painter = ui.painter().clone();
-        painter.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, LINE));
+        painter.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, line()));
 
         ui.horizontal_centered(|ui| {
             // Wordmark.
@@ -436,12 +497,12 @@ impl GillApp {
                 let mut job = egui::text::LayoutJob::default();
                 let format =
                     |color| egui::TextFormat { font_id: sans_semibold(17.0), color, extra_letter_spacing: 2.0, ..Default::default() };
-                job.append("GILL", 0.0, format(ACCENT));
-                job.append(" AUDIO", 0.0, format(TEXT));
+                job.append("GILL", 0.0, format(accent()));
+                job.append(" AUDIO", 0.0, format(text()));
                 ui.fonts_mut(|f| f.layout_job(job))
             };
             let (wordmark, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
-            painter.galley(wordmark.min, galley, TEXT);
+            painter.galley(wordmark.min, galley, text());
             ui.add_space(22.0);
 
             // Pattern or song.
@@ -461,26 +522,26 @@ impl GillApp {
             let (button, response) = ui.allocate_exact_size(vec2(44.0, 34.0), Sense::click());
             let hovered = response.hovered();
             let fill = if self.playing {
-                ACCENT_DEEP
+                accent_deep()
             } else if hovered {
-                RAISED
+                raised()
             } else {
-                PANEL
+                panel()
             };
             painter.rect_filled(button, CornerRadius::same(RADIUS), fill);
             painter.rect_stroke(
                 button,
                 CornerRadius::same(RADIUS),
-                Stroke::new(1.0, if self.playing || hovered { ACCENT } else { LINE_BRIGHT }),
+                Stroke::new(1.0, if self.playing || hovered { accent() } else { line_bright() }),
                 StrokeKind::Inside,
             );
             let c = button.center();
 
             if self.playing {
-                painter.rect_filled(Rect::from_center_size(c, vec2(11.0, 11.0)), CornerRadius::same(2), ACCENT_BRIGHT);
+                painter.rect_filled(Rect::from_center_size(c, vec2(11.0, 11.0)), CornerRadius::same(2), accent_bright());
             } else {
                 let triangle = vec![pos2(c.x - 5.0, c.y - 7.0), pos2(c.x + 7.0, c.y), pos2(c.x - 5.0, c.y + 7.0)];
-                painter.add(egui::Shape::convex_polygon(triangle, TEXT, Stroke::NONE));
+                painter.add(egui::Shape::convex_polygon(triangle, text(), Stroke::NONE));
             }
 
             if response.on_hover_text(if self.playing { "Stop (Space)" } else { "Play (Space)" }).clicked() {
@@ -514,24 +575,30 @@ impl GillApp {
 
             ui.add_space(14.0);
 
-            // Position: bar, beat and step.
-            let step = if self.playing {
-                self.output.handle.shared.step()
+            // The time: minutes, seconds and hundredths, from the song's start (or the pattern's).
+            let steps = if self.playing {
+                self.output.handle.shared.position()
             } else if song {
-                self.position as usize
+                self.position as f64
             } else {
-                0
+                0.0
             };
-            let position =
-                format!("{}.{}.{}", step / STEPS_PER_BAR + 1, (step % STEPS_PER_BAR) / STEPS_PER_BEAT + 1, step % STEPS_PER_BEAT + 1);
-            let (pos_rect, _) = ui.allocate_exact_size(vec2(84.0, 34.0), Sense::hover());
-            painter.rect_filled(pos_rect, CornerRadius::same(RADIUS), PANEL);
+            let position = clock_text(steps * 60.0 / self.tempo / STEPS_PER_BEAT as f64);
+            let (pos_rect, pos_response) = ui.allocate_exact_size(vec2(96.0, 34.0), Sense::hover());
+            let step = steps as usize;
+            pos_response.on_hover_text(format!(
+                "Bar {}, beat {}, step {}",
+                step / STEPS_PER_BAR + 1,
+                (step % STEPS_PER_BAR) / STEPS_PER_BEAT + 1,
+                step % STEPS_PER_BEAT + 1
+            ));
+            painter.rect_filled(pos_rect, CornerRadius::same(RADIUS), panel());
             painter.text(
                 pos_rect.center(),
                 Align2::CENTER_CENTER,
                 position,
                 mono_bold(15.0),
-                if self.playing { ACCENT_BRIGHT } else { TEXT_DIM },
+                if self.playing { accent_bright() } else { text_dim() },
             );
             ui.add_space(14.0);
 
@@ -563,36 +630,41 @@ impl GillApp {
             ui.add_space(14.0);
 
             // Views.
-            if chip(ui, "PLAYLIST", self.view == View::Playlist).on_hover_text("The arrangement (F5)").clicked() {
-                self.view = View::Playlist;
-            }
+            for (view, label) in [(View::Playlist, "PLAYLIST"), (View::Rack, "RACK"), (View::Mixer, "MIXER")] {
+                let open = self.windows.open[view as usize];
 
-            if chip(ui, "RACK", self.view == View::Rack).on_hover_text("The channel rack (F6)").clicked() {
-                self.view = View::Rack;
-            }
-
-            if chip(ui, "MIXER", self.view == View::Mixer).on_hover_text("The mixer and its effects (F9)").clicked() {
-                self.view = View::Mixer;
+                if chip(ui, label, open)
+                    .on_hover_text(format!("Show or hide the {} ({})", view.title().to_lowercase(), view.key()))
+                    .clicked()
+                {
+                    self.toggle_window(view);
+                }
             }
 
             // Right side: load.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (meter, _) = ui.allocate_exact_size(vec2(96.0, 34.0), Sense::hover());
                 let bar = Rect::from_min_size(pos2(meter.left(), meter.center().y + 7.0), vec2(meter.width(), 3.0));
-                painter.rect_filled(bar, CornerRadius::same(1), LINE);
+                painter.rect_filled(bar, CornerRadius::same(1), line());
                 let used = self.cpu.clamp(0.0, 1.0);
                 painter.rect_filled(
                     Rect::from_min_size(bar.min, vec2(bar.width() * used, bar.height())),
                     CornerRadius::same(1),
-                    if used > 0.7 { WARNING } else { ACCENT },
+                    if used > 0.7 { warning() } else { accent() },
                 );
-                painter.text(pos2(meter.left(), meter.center().y - 5.0), Align2::LEFT_CENTER, theme::caption("CPU"), mono(10.5), TEXT_DIM);
+                painter.text(
+                    pos2(meter.left(), meter.center().y - 5.0),
+                    Align2::LEFT_CENTER,
+                    theme::caption("CPU"),
+                    mono(10.5),
+                    text_dim(),
+                );
                 painter.text(
                     pos2(meter.right(), meter.center().y - 5.0),
                     Align2::RIGHT_CENTER,
                     format!("{:.0}%", used * 100.0),
                     mono_bold(11.0),
-                    TEXT,
+                    text(),
                 );
             });
         });
@@ -600,7 +672,7 @@ impl GillApp {
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         let rect = ui.max_rect();
-        ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, LINE));
+        ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, line()));
 
         if let Some((_, since)) = &self.message
             && since.elapsed() > Duration::from_secs(6)
@@ -623,9 +695,9 @@ impl GillApp {
             hint.into()
         };
 
-        let color = if self.message.is_some() && self.loading == 0 { WARNING } else { TEXT_FAINT };
+        let color = if self.message.is_some() && self.loading == 0 { warning() } else { text_faint() };
         ui.painter().text(pos2(rect.left(), rect.center().y), Align2::LEFT_CENTER, text, mono(10.5), color);
-        let output_color = if self.output.problem.is_some() { WARNING } else { TEXT_FAINT };
+        let output_color = if self.output.problem.is_some() { warning() } else { text_faint() };
         ui.painter().text(
             pos2(rect.right(), rect.center().y),
             Align2::RIGHT_CENTER,
@@ -633,5 +705,158 @@ impl GillApp {
             mono(10.5),
             output_color,
         );
+    }
+}
+
+/// A time in seconds as minutes, seconds and hundredths: "1:05:42".
+fn clock_text(seconds: f64) -> String {
+    let hundredths = (seconds.max(0.0) * 100.0).floor() as u64;
+    format!("{}:{:02}:{:02}", hundredths / 6000, hundredths / 100 % 60, hundredths % 100)
+}
+
+impl GillApp {
+    /// Opens a window (bringing it to the front) or closes it.
+    fn toggle_window(&mut self, view: View) {
+        if self.windows.open[view as usize] {
+            self.windows.open[view as usize] = false;
+        } else {
+            self.show_window(view);
+        }
+    }
+
+    fn show_window(&mut self, view: View) {
+        self.windows.open[view as usize] = true;
+        self.windows.front = Some(view);
+        self.view = view;
+    }
+
+    /// Where each window opens first, on the desk.
+    fn default_rect(view: View, desk: Rect) -> Rect {
+        let (w, h) = (desk.width(), desk.height());
+
+        match view {
+            View::Rack => Rect::from_min_size(desk.min + vec2(12.0, 12.0), vec2((w * 0.8).clamp(560.0, 920.0), (h * 0.42).max(240.0))),
+            View::Playlist => Rect::from_min_max(desk.min + vec2(12.0, h * 0.42 + 24.0), desk.max - vec2(12.0, 12.0)),
+            View::Mixer => Rect::from_min_max(desk.min + vec2(12.0, h * 0.06), desk.max - vec2(12.0, 12.0)),
+        }
+    }
+
+    /// The playlist, channel rack and mixer, each in a window of its own on the desk: drag to
+    /// move, drag an edge to resize, the arrow to minimise, the cross to close.
+    fn module_windows(&mut self, ctx: &egui::Context, desk: Rect) {
+        let pressed = ctx.input(|i| i.pointer.any_pressed());
+        let pointer = ctx.input(|i| i.pointer.interact_pos());
+
+        for view in View::ALL {
+            let index = view as usize;
+
+            if !self.windows.open[index] {
+                if view == View::Playlist {
+                    self.playlist.forget_grid();
+                }
+                continue;
+            }
+
+            let layer = self.windows.layer(view);
+            let mut open = true;
+            let window = egui::Window::new(egui::RichText::new(theme::caption(view.title())).font(mono_bold(11.0)).color(text_dim()))
+                .id(layer.id)
+                .open(&mut open)
+                .collapsible(true)
+                .resizable(true)
+                .default_rect(Self::default_rect(view, desk))
+                .min_size(vec2(380.0, 160.0))
+                .constrain_to(desk)
+                .frame(
+                    egui::Frame::new()
+                        .fill(background())
+                        .stroke(Stroke::new(1.0, line_bright()))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(egui::Margin::symmetric(16, 12)),
+                );
+
+            window.show(ctx, |ui| match view {
+                View::Playlist => self.playlist_view(ui),
+                View::Rack => self.channel_rack(ui),
+                View::Mixer => self.mixer_view(ui),
+            });
+
+            if pressed && pointer.is_some_and(|p| ctx.layer_id_at(p) == Some(layer)) {
+                self.view = view;
+            }
+
+            if self.windows.front == Some(view) {
+                ctx.move_to_top(layer);
+            }
+
+            if !open {
+                self.windows.open[index] = false;
+            }
+        }
+
+        self.windows.front = None;
+    }
+
+    fn menu_bar(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        egui::MenuBar::new().ui(ui, |ui| {
+            ui.menu_button("File", |ui| {
+                ui.add_enabled(false, egui::Button::new("New project"));
+                ui.add_enabled(false, egui::Button::new("Open…"));
+                ui.add_enabled(false, egui::Button::new("Save"));
+                ui.add_enabled(false, egui::Button::new("Save as…"));
+                ui.separator();
+                ui.add_enabled(false, egui::Button::new("Export…"));
+                ui.separator();
+
+                if ui.button("Quit").clicked() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            });
+
+            ui.menu_button("Settings", |ui| {
+                ui.add_enabled(false, egui::Button::new("Audio…"));
+                ui.add_enabled(false, egui::Button::new("Plugins…"));
+            });
+
+            ui.menu_button("View", |ui| {
+                for view in View::ALL {
+                    let mut open = self.windows.open[view as usize];
+
+                    if ui.checkbox(&mut open, format!("{}  ({})", view.title(), view.key())).clicked() {
+                        self.toggle_window(view);
+                    }
+                }
+
+                ui.add_enabled(false, egui::Checkbox::new(&mut false, "Piano roll (coming)"));
+                ui.separator();
+
+                ui.menu_button("Skin", |ui| {
+                    let current = theme::skin().name;
+
+                    for (i, skin) in theme::SKINS.iter().enumerate() {
+                        if ui.radio(current == skin.name, skin.name).clicked() {
+                            theme::set_skin(&ctx, i);
+                        }
+                    }
+                });
+
+                if ui.button("Arrange windows").on_hover_text("Put the windows back where they start").clicked() {
+                    self.windows.generation += 1;
+                }
+            });
+        });
+    }
+}
+
+#[cfg(test)]
+mod clock_tests {
+    use super::clock_text;
+
+    #[test]
+    fn clock_reads_minutes_seconds_hundredths() {
+        assert_eq!(clock_text(0.0), "0:00:00");
+        assert_eq!(clock_text(65.427), "1:05:42");
+        assert_eq!(clock_text(600.5), "10:00:50");
     }
 }

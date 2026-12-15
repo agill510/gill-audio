@@ -53,22 +53,16 @@ pub(super) enum MixerAction {
     OpenEffect(usize, usize),
     Bypass(usize, usize),
     MoveEffect(usize, usize, isize),
+    /// Picked up an effect to drag it to another slot.
+    DragEffect(usize, usize),
+    /// Dropped the effect being dragged on a slot (or nowhere: `None`).
+    DropEffect(Option<usize>),
     RemoveEffect(usize, usize),
 }
 
 impl GillApp {
     pub(super) fn mixer_view(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(theme::caption("Mixer")).font(mono(11.0)).color(TEXT_DIM));
-            ui.add_space(10.0);
-            ui.label(
-                egui::RichText::new("Click a track to see its effects on the right; the arrows under the others choose where it plays.")
-                    .font(sans(13.0))
-                    .color(TEXT_FAINT),
-            );
-        });
-        ui.add_space(12.0);
-
+        ui.add_space(4.0);
         let area = ui.available_rect_before_wrap();
         let strips_rect = Rect::from_min_max(area.min, pos2(area.right() - PANEL_WIDTH - 16.0, area.bottom()));
         let panel_rect = Rect::from_min_max(pos2(area.right() - PANEL_WIDTH, area.top()), area.max);
@@ -87,7 +81,7 @@ impl GillApp {
                         if track == MASTER {
                             ui.add_space(MASTER_GAP - STRIP_GAP);
                             let (line, _) = ui.allocate_exact_size(vec2(1.0, height), Sense::hover());
-                            ui.painter().vline(line.center().x, line.y_range(), Stroke::new(1.0, LINE));
+                            ui.painter().vline(line.center().x, line.y_range(), Stroke::new(1.0, theme::line()));
                             ui.add_space(MASTER_GAP - STRIP_GAP);
                         }
                     }
@@ -176,6 +170,19 @@ impl GillApp {
                 }
             }
             MixerAction::RemoveEffect(track, slot) => self.set_effect(track, slot, None),
+            MixerAction::DragEffect(track, slot) => self.fx_drag = Some((track, slot)),
+            MixerAction::DropEffect(target) => {
+                if let (Some((track, from)), Some(to)) = (self.fx_drag.take(), target) {
+                    // Moved one place at a time: the effects in between shift over, keeping their order.
+                    let mut at = from;
+
+                    while at != to {
+                        let by = if to > at { 1 } else { -1 };
+                        self.apply_mixer(MixerAction::MoveEffect(track, at, by));
+                        at = (at as isize + by) as usize;
+                    }
+                }
+            }
         }
     }
 
@@ -216,11 +223,11 @@ impl GillApp {
         let used = master || self.project.channels.iter().any(|c| c.route == index) || self.project.tracks.iter().any(|t| t.route == index);
         let silent = track.muted || (!master && !track.solo && self.project.mixer.iter().any(|t| t.solo));
 
-        painter.rect_filled(strip, CornerRadius::same(RADIUS), if selected { RAISED } else { PANEL });
+        painter.rect_filled(strip, CornerRadius::same(RADIUS), if selected { raised() } else { panel() });
         painter.rect_stroke(
             strip,
             CornerRadius::same(RADIUS),
-            Stroke::new(if selected { 1.5 } else { 1.0 }, if selected { ACCENT } else { LINE }),
+            Stroke::new(if selected { 1.5 } else { 1.0 }, if selected { accent() } else { line() }),
             StrokeKind::Inside,
         );
 
@@ -237,13 +244,13 @@ impl GillApp {
             Align2::CENTER_CENTER,
             if master { "M".into() } else { format!("{index}") },
             mono_bold(11.0),
-            if selected || master { ACCENT_BRIGHT } else { TEXT_DIM },
+            if selected || master { accent_bright() } else { text_dim() },
         );
 
         if track.solo || track.muted {
             let badge = Rect::from_center_size(pos2(strip.right() - 9.0, number_rect.center().y), vec2(12.0, 12.0));
-            painter.rect_filled(badge, CornerRadius::same(3), if track.solo { ACCENT } else { LINE_BRIGHT });
-            painter.text(badge.center(), Align2::CENTER_CENTER, if track.solo { "S" } else { "M" }, mono_bold(8.5), BACKGROUND);
+            painter.rect_filled(badge, CornerRadius::same(3), if track.solo { accent() } else { line_bright() });
+            painter.text(badge.center(), Align2::CENTER_CENTER, if track.solo { "S" } else { "M" }, mono_bold(8.5), background());
         }
 
         // The name, reading upward.
@@ -253,17 +260,17 @@ impl GillApp {
                 elide(&track.name, 14),
                 sans_medium(13.0),
                 if silent {
-                    TEXT_FAINT
+                    text_faint()
                 } else if used {
-                    TEXT
+                    text()
                 } else {
-                    TEXT_DIM
+                    text_dim()
                 },
             )
         });
         let anchor = pos2(name_rect.center().x - galley.size().y * 0.5, name_rect.bottom() - 6.0);
-        painter.add(egui::epaint::TextShape::new(anchor, galley, TEXT).with_angle(-FRAC_PI_2));
-        painter.hline(strip.x_range().shrink(8.0), name_rect.bottom() + 4.0, Stroke::new(1.0, LINE));
+        painter.add(egui::epaint::TextShape::new(anchor, galley, text()).with_angle(-FRAC_PI_2));
+        painter.hline(strip.x_range().shrink(8.0), name_rect.bottom() + 4.0, Stroke::new(1.0, line()));
 
         // Volume fader and meter.
         let fader_area =
@@ -294,24 +301,24 @@ impl GillApp {
 
         let gain = fader_gain(position);
         let active = response.hovered() || response.dragged();
-        painter.rect_filled(fader_track, CornerRadius::same(2), LINE_BRIGHT);
+        painter.rect_filled(fader_track, CornerRadius::same(2), line_bright());
         let unity = fader_track.bottom() - fader_track.height() * fader_position(1.0);
-        painter.hline(fader_track.x_range().expand(6.0), unity, Stroke::new(1.0, TEXT_FAINT));
+        painter.hline(fader_track.x_range().expand(6.0), unity, Stroke::new(1.0, text_faint()));
         let handle_y = fader_track.bottom() - fader_track.height() * position;
         painter.rect_filled(
             Rect::from_min_max(pos2(fader_track.left(), handle_y), fader_track.max),
             CornerRadius::same(2),
             if silent {
-                TEXT_FAINT
+                text_faint()
             } else if active {
-                VOLUME_BRIGHT
+                volume_bright()
             } else {
-                VOLUME
+                volume()
             },
         );
         let handle = Rect::from_center_size(pos2(fader_track.center().x, handle_y), vec2(22.0, 11.0));
-        painter.rect_filled(handle, CornerRadius::same(3), if active { TEXT } else { TEXT_DIM.gamma_multiply(1.3) });
-        painter.hline(handle.x_range().shrink(5.0), handle.center().y, Stroke::new(1.0, PANEL));
+        painter.rect_filled(handle, CornerRadius::same(3), if active { text() } else { text_dim().gamma_multiply(1.3) });
+        painter.hline(handle.x_range().shrink(5.0), handle.center().y, Stroke::new(1.0, panel()));
         response.on_hover_text(format!("Volume {}\nDrag · Shift for fine · double-click for 0 dB", gain_text(gain)));
 
         // The meter: both sides, after the fader.
@@ -321,13 +328,13 @@ impl GillApp {
         for (side, &level) in track.level.iter().enumerate() {
             let bar = Rect::from_min_size(pos2(meter.left() + side as f32 * (half + 3.0), meter.top()), vec2(half, meter.height()));
             let db = gain_to_db(level);
-            level_bar(&painter, bar, meter_position(db), if db > 0.0 { WARNING } else { ACCENT }, false);
+            level_bar(&painter, bar, meter_position(db), if db > 0.0 { warning() } else { accent() }, false);
         }
 
-        painter.hline(meter.x_range().expand(2.0), meter.bottom() - meter.height() * meter_position(0.0), Stroke::new(1.0, TEXT_FAINT));
+        painter.hline(meter.x_range().expand(2.0), meter.bottom() - meter.height() * meter_position(0.0), Stroke::new(1.0, text_faint()));
         let db = gain_to_db(gain);
         let short = if gain < 1e-4 { "\u{2212}\u{221e}".into() } else { format!("{db:+.1}").replace('-', "\u{2212}") };
-        painter.text(pos2(strip.center().x, fader_area.bottom() + 12.0), Align2::CENTER_CENTER, short, mono(10.0), TEXT_DIM);
+        painter.text(pos2(strip.center().x, fader_area.bottom() + 12.0), Align2::CENTER_CENTER, short, mono(10.0), text_dim());
 
         // The send arrow, as in FL Studio: lit when the track picked plays into this one; click to
         // switch. The track picked shows where it starts from instead.
@@ -338,7 +345,7 @@ impl GillApp {
         if from == index {
             if !master {
                 let down = vec![pos2(c.x - 6.0, c.y - 4.0), pos2(c.x + 6.0, c.y - 4.0), pos2(c.x, c.y + 5.0)];
-                painter.add(egui::Shape::convex_polygon(down, ACCENT_BRIGHT, Stroke::NONE));
+                painter.add(egui::Shape::convex_polygon(down, accent_bright(), Stroke::NONE));
             }
         } else if from != MASTER {
             let on = self.project.routing.sends_to(from, index);
@@ -346,14 +353,14 @@ impl GillApp {
             let hovered = response.hovered();
 
             if hovered {
-                painter.rect_filled(arrow_rect, CornerRadius::same(4), RAISED);
+                painter.rect_filled(arrow_rect, CornerRadius::same(4), raised());
             }
 
             let up = vec![pos2(c.x - 7.0, c.y + 5.0), pos2(c.x + 7.0, c.y + 5.0), pos2(c.x, c.y - 6.0)];
             let (fill, stroke) = if on {
-                (ACCENT, Stroke::NONE)
+                (accent(), Stroke::NONE)
             } else {
-                (Color32::TRANSPARENT, Stroke::new(1.2, if hovered { TEXT_DIM } else { LINE_BRIGHT }))
+                (Color32::TRANSPARENT, Stroke::new(1.2, if hovered { text_dim() } else { line_bright() }))
             };
             painter.add(egui::Shape::convex_polygon(up, fill, stroke));
             let from_name = &self.project.mixer[from].name;
@@ -373,23 +380,23 @@ impl GillApp {
     fn track_panel(&mut self, ui: &mut egui::Ui, rect: Rect, actions: &mut Vec<MixerAction>) {
         let index = self.selected_track.min(self.project.mixer.len() - 1);
         let painter = ui.painter_at(rect.expand(1.0));
-        painter.rect_filled(rect, CornerRadius::same(10), PANEL);
-        painter.rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0, LINE_BRIGHT), StrokeKind::Inside);
+        painter.rect_filled(rect, CornerRadius::same(10), panel());
+        painter.rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0, line_bright()), StrokeKind::Inside);
         let inner = rect.shrink(16.0);
         let master = index == MASTER;
         let mut y = inner.top();
 
         // Which track, and its name (right-click to rename).
         let place = if master { "MIXER · MASTER".to_owned() } else { format!("MIXER · INSERT {index}") };
-        painter.text(pos2(inner.left(), y + 7.0), Align2::LEFT_CENTER, place, mono(10.5), TEXT_DIM);
+        painter.text(pos2(inner.left(), y + 7.0), Align2::LEFT_CENTER, place, mono(10.5), text_dim());
         y += 18.0;
         let name_rect = Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), 28.0));
         let response = ui.interact(name_rect, ui.scope_id().with(("panel-name", index)), Sense::click());
         let full_name = self.project.mixer[index].name.clone();
-        painter.text(pos2(inner.left(), name_rect.center().y), Align2::LEFT_CENTER, elide(&full_name, 26), sans_semibold(18.0), TEXT);
+        painter.text(pos2(inner.left(), name_rect.center().y), Align2::LEFT_CENTER, elide(&full_name, 26), sans_semibold(18.0), text());
         response.on_hover_text("Right-click to rename").context_menu(|ui| {
             let mut name = full_name.clone();
-            ui.label(egui::RichText::new(theme::caption("Name")).font(mono(10.5)).color(TEXT_DIM));
+            ui.label(egui::RichText::new(theme::caption("Name")).font(mono(10.5)).color(text_dim()));
 
             if ui.add(egui::TextEdit::singleline(&mut name).desired_width(180.0)).changed() {
                 actions.push(MixerAction::Rename(index, name));
@@ -399,7 +406,7 @@ impl GillApp {
 
         // Effect slots, with the switch for all of them.
         let effects_on = self.project.mixer[index].effects_on;
-        painter.text(pos2(inner.left(), y + 12.0), Align2::LEFT_CENTER, theme::caption("Effects"), mono(10.5), TEXT_DIM);
+        painter.text(pos2(inner.left(), y + 12.0), Align2::LEFT_CENTER, theme::caption("Effects"), mono(10.5), text_dim());
         let switch_row = Rect::from_min_max(pos2(inner.left() + 80.0, y), pos2(inner.right(), y + 26.0));
         ui.scope_builder(egui::UiBuilder::new().max_rect(switch_row).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
             let label = if effects_on { "FX ON" } else { "FX OFF" };
@@ -410,19 +417,50 @@ impl GillApp {
         });
         y += 34.0;
 
-        for slot in 0..EFFECT_SLOTS {
-            let slot_rect = Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), SLOT_HEIGHT));
-            self.effect_slot(ui, &painter, slot_rect, ui.scope_id().with(("slot", index, slot)), index, slot, actions);
+        let mut slot_rects = [Rect::NOTHING; EFFECT_SLOTS];
+
+        for (slot, slot_rect) in slot_rects.iter_mut().enumerate() {
+            *slot_rect = Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), SLOT_HEIGHT));
+            self.effect_slot(ui, &painter, *slot_rect, ui.scope_id().with(("slot", index, slot)), index, slot, actions);
             y += SLOT_HEIGHT + SLOT_GAP;
         }
 
+        // Dragging an effect: show where it lands, and move it there on release.
+        if let Some((track, from)) = self.fx_drag
+            && track == index
+        {
+            let pointer = ui.input(|i| i.pointer.interact_pos());
+            let target = pointer.and_then(|p| slot_rects.iter().position(|r| r.expand2(vec2(8.0, SLOT_GAP)).contains(p)));
+
+            if let Some(to) = target.filter(|&to| to != from) {
+                painter.rect_stroke(
+                    slot_rects[to].expand(1.0),
+                    CornerRadius::same(6),
+                    Stroke::new(2.0, accent_bright()),
+                    StrokeKind::Outside,
+                );
+            }
+
+            if let (Some(p), Some(effect)) = (pointer, &self.project.mixer[track].effects[from]) {
+                let ghost = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, ui.scope_id().with("fx-ghost")));
+                let rect = Rect::from_min_size(p + vec2(12.0, -14.0), vec2(170.0, 28.0));
+                ghost.rect_filled(rect, CornerRadius::same(5), accent_deep());
+                ghost.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, accent()), StrokeKind::Inside);
+                ghost.text(rect.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, effect.kind.name(), sans_medium(13.0), text());
+            }
+
+            if !ui.input(|i| i.pointer.primary_down()) {
+                actions.push(MixerAction::DropEffect(target));
+            }
+        }
+
         y += 12.0;
-        painter.hline(inner.x_range(), y, Stroke::new(1.0, LINE));
+        painter.hline(inner.x_range(), y, Stroke::new(1.0, line()));
         y += 14.0;
 
         // Pan.
         let track = &self.project.mixer[index];
-        painter.text(pos2(inner.left(), y + 10.0), Align2::LEFT_CENTER, theme::caption("Pan"), mono(10.5), TEXT_DIM);
+        painter.text(pos2(inner.left(), y + 10.0), Align2::LEFT_CENTER, theme::caption("Pan"), mono(10.5), text_dim());
         let pan_rect = Rect::from_min_size(pos2(inner.left() + 44.0, y), vec2(inner.width() - 44.0, 20.0));
 
         if let Some(pan) =
@@ -446,7 +484,7 @@ impl GillApp {
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(egui::RichText::new(gain_text(track.gain)).font(mono(10.5)).color(TEXT_DIM));
+                ui.label(egui::RichText::new(gain_text(track.gain)).font(mono(10.5)).color(text_dim()));
             });
         });
         y += 44.0;
@@ -461,7 +499,7 @@ impl GillApp {
         };
 
         if y + 14.0 < inner.bottom() {
-            painter.text(pos2(inner.left(), y + 7.0), Align2::LEFT_CENTER, elide(&output, 40), mono(10.5), TEXT_DIM);
+            painter.text(pos2(inner.left(), y + 7.0), Align2::LEFT_CENTER, elide(&output, 40), mono(10.5), text_dim());
         }
 
         y += 20.0;
@@ -489,7 +527,7 @@ impl GillApp {
         let text = if sources.is_empty() { "Nothing plays through it yet".to_owned() } else { format!("From: {}", sources.join(", ")) };
 
         if y + 14.0 < inner.bottom() {
-            painter.text(pos2(inner.left(), y + 7.0), Align2::LEFT_CENTER, elide(&text, 40), mono(10.5), TEXT_FAINT);
+            painter.text(pos2(inner.left(), y + 7.0), Align2::LEFT_CENTER, elide(&text, 40), mono(10.5), text_faint());
         }
     }
 
@@ -508,24 +546,24 @@ impl GillApp {
         let hovered = response.hovered();
 
         let Some(effect) = &self.project.mixer[track].effects[slot] else {
-            painter.rect_filled(rect, CornerRadius::same(5), if hovered { RAISED } else { BACKGROUND });
+            painter.rect_filled(rect, CornerRadius::same(5), if hovered { raised() } else { background() });
             painter.rect_stroke(
                 rect,
                 CornerRadius::same(5),
-                Stroke::new(1.0, if hovered { LINE_BRIGHT } else { LINE }),
+                Stroke::new(1.0, if hovered { line_bright() } else { line() }),
                 StrokeKind::Inside,
             );
-            painter.text(pos2(rect.left() + 12.0, rect.center().y), Align2::LEFT_CENTER, format!("{}", slot + 1), mono(10.5), TEXT_FAINT);
+            painter.text(pos2(rect.left() + 12.0, rect.center().y), Align2::LEFT_CENTER, format!("{}", slot + 1), mono(10.5), text_faint());
             painter.text(
                 pos2(rect.left() + 32.0, rect.center().y),
                 Align2::LEFT_CENTER,
                 if hovered { "+ Add effect" } else { "Empty" },
                 sans(13.0),
-                if hovered { TEXT_DIM } else { TEXT_FAINT },
+                if hovered { text_dim() } else { text_faint() },
             );
 
             egui::Popup::menu(&response).show(|ui| {
-                ui.label(egui::RichText::new(theme::caption("Add effect")).font(mono(10.5)).color(TEXT_DIM));
+                ui.label(egui::RichText::new(theme::caption("Add effect")).font(mono(10.5)).color(text_dim()));
 
                 for kind in Kind::ALL {
                     if ui.button(kind.name()).clicked() {
@@ -537,27 +575,34 @@ impl GillApp {
         };
 
         let open = self.open_effects.contains(&(track, slot));
+        let response = ui.interact(rect, id.with("drag"), Sense::click_and_drag());
+        let hovered = response.hovered();
+
+        if response.drag_started() {
+            actions.push(MixerAction::DragEffect(track, slot));
+        }
+
         // Off when bypassed, or when the track's effects are all switched off.
         let off = effect.bypassed || !self.project.mixer[track].effects_on;
         painter.rect_filled(
             rect,
             CornerRadius::same(5),
             if open {
-                ACCENT_DEEP
+                accent_deep()
             } else if hovered {
-                RAISED
+                raised()
             } else {
-                BACKGROUND
+                background()
             },
         );
-        painter.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, if open { ACCENT } else { LINE_BRIGHT }), StrokeKind::Inside);
-        painter.text(pos2(rect.left() + 12.0, rect.center().y), Align2::LEFT_CENTER, format!("{}", slot + 1), mono(10.5), TEXT_DIM);
+        painter.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, if open { accent() } else { line_bright() }), StrokeKind::Inside);
+        painter.text(pos2(rect.left() + 12.0, rect.center().y), Align2::LEFT_CENTER, format!("{}", slot + 1), mono(10.5), text_dim());
         painter.text(
             pos2(rect.left() + 32.0, rect.center().y),
             Align2::LEFT_CENTER,
             effect.kind.name(),
             sans_medium(13.5),
-            if off { TEXT_FAINT } else { TEXT },
+            if off { text_faint() } else { text() },
         );
 
         // The light on the right switches the effect on and off.
@@ -569,16 +614,16 @@ impl GillApp {
             light.center(),
             5.0,
             if lit_shown {
-                ACCENT_BRIGHT
+                accent_bright()
             } else if lit {
-                TEXT_FAINT
+                text_faint()
             } else {
-                LINE_BRIGHT
+                line_bright()
             },
         );
 
         if lit_shown {
-            painter.circle_filled(light.center(), 9.0, ACCENT.gamma_multiply(0.18));
+            painter.circle_filled(light.center(), 9.0, accent().gamma_multiply(0.18));
         }
 
         if light_response.on_hover_text(if lit { "On: click to bypass" } else { "Bypassed: click to switch on" }).clicked() {
@@ -590,7 +635,7 @@ impl GillApp {
         }
 
         let bypassed = effect.bypassed;
-        response.on_hover_text("Click to open · right-click for more").context_menu(|ui| {
+        response.on_hover_text("Click to open · drag to reorder · right-click for more").context_menu(|ui| {
             if ui.button(if bypassed { "Switch on" } else { "Bypass" }).clicked() {
                 actions.push(MixerAction::Bypass(track, slot));
             }
