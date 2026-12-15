@@ -34,7 +34,16 @@ echo "Building Gill Audio (the first time takes a few minutes)..."
 scripts/make-macos-app.sh
 
 if [[ -d "/Applications/Gill Audio.app" ]]; then
+    # Quit the copy that's running, and wait until it has really gone (opening the new one while
+    # the old is still closing makes macOS fail with error -600).
     osascript -e 'quit app "Gill Audio"' >/dev/null 2>&1 || true
+
+    for _ in $(seq 1 50); do
+        pgrep -f "Gill Audio.app/Contents/MacOS" >/dev/null || break
+        sleep 0.1
+    done
+
+    pkill -f "Gill Audio.app/Contents/MacOS" 2>/dev/null || true
     rm -rf "/Applications/Gill Audio.app"
 fi
 
@@ -54,4 +63,9 @@ if [[ "${1:-}" == "--plugins" ]]; then
     echo "Installed the plugins in ~/Library/Audio/Plug-Ins (VST3 and Components). Rescan them in your DAW."
 fi
 
-open "/Applications/Gill Audio.app"
+# Let macOS notice the new copy, then open it (once more after a moment if it's slow to).
+sleep 1
+if ! open "/Applications/Gill Audio.app" 2>/dev/null; then
+    sleep 2
+    open "/Applications/Gill Audio.app" || echo "Open Gill Audio from your Applications folder."
+fi
