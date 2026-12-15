@@ -59,7 +59,8 @@ impl GillApp {
         ui.add_space(10.0);
 
         if self.project.channels.is_empty() {
-            let rect = ui.available_rect_before_wrap();
+            // Takes the window's room (at least enough for the message), so it stays inside it.
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ui.available_height().max(110.0)), Sense::hover());
             let painter = ui.painter();
             painter.rect_stroke(rect.shrink(1.0), CornerRadius::same(10), Stroke::new(1.0, line()), StrokeKind::Inside);
             painter.text(rect.center() - vec2(0.0, 12.0), Align2::CENTER_CENTER, "Drop your samples here", sans_medium(18.0), text_dim());

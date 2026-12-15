@@ -743,3 +743,24 @@ fn clips_placed_between_steps_start_on_their_exact_frame() {
     let exact = (4.0 * 24.0 + 5.0) * (RATE as f64 * 60.0 / 137.0 / 96.0);
     assert_eq!(hits(&render(&mut engine, 30_000, 333)), vec![(exact - 1e-6).ceil() as usize]);
 }
+
+#[test]
+fn previews_play_any_sample_and_replace_each_other() {
+    let (mut handle, mut engine) = setup(120.0);
+    handle.send(Command::PreviewSample(impulse()));
+    let out = render(&mut engine, 100, 64);
+    assert!((out[0] - 0.8).abs() < 1e-6, "played at once, through the master, got {}", out[0]);
+
+    let long = Arc::new(SampleData::from_channels("long", vec![0.5; 48_000], vec![0.5; 48_000]));
+    handle.send(Command::PreviewSample(long.clone()));
+    render(&mut engine, 1000, 256);
+    handle.send(Command::PreviewSample(impulse()));
+    let out = render(&mut engine, 2000, 256);
+    assert!(out[1500].abs() < 1e-6, "the long preview stopped when the next one began");
+    handle.send(Command::PreviewSample(long));
+    render(&mut engine, 1000, 256);
+    handle.send(Command::StopPreview);
+    let out = render(&mut engine, 2000, 256);
+    assert!(out[1500].abs() < 1e-6, "stopped");
+    handle.collect_garbage();
+}

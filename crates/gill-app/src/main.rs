@@ -3,6 +3,7 @@
 mod app;
 mod audio;
 mod project;
+mod settings;
 mod theme;
 mod widgets;
 

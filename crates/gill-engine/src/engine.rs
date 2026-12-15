@@ -42,6 +42,10 @@ pub const MAX_TEMPO: f64 = 999.0;
 
 /// The voice's "channel" for audio clips on the playlist: they don't go through the channel rack.
 const PLAYLIST: usize = usize::MAX;
+/// The voice's "channel" for a sample previewed from the browser: plays straight to the master.
+const PREVIEW: usize = usize::MAX - 1;
+/// How loud a preview plays.
+const PREVIEW_GAIN: f32 = 0.8;
 
 /// What the transport plays: one pattern on repeat, or the whole arrangement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,6 +95,9 @@ pub enum Command {
     Preview {
         channel: usize,
     },
+    /// Plays any sample once through the master (the browser's preview), stopping the last preview.
+    PreviewSample(Arc<SampleData>),
+    StopPreview,
     /// Removes a channel: the ones after it move up a place, and its sounds stop.
     RemoveChannel {
         channel: usize,
@@ -521,6 +528,22 @@ impl Engine {
                     }
                 }
                 Command::Preview { channel } => self.start_voice(channel, 1.0, 0),
+                Command::PreviewSample(sample) => {
+                    self.stop_preview();
+                    self.claim_voice(Voice {
+                        sample: Some(sample),
+                        channel: PREVIEW,
+                        position: 0.0,
+                        rate: 1.0,
+                        fade: 1.0,
+                        fading: false,
+                        started: 0,
+                        remaining: None,
+                        track: usize::MAX,
+                        delay: 0,
+                    });
+                }
+                Command::StopPreview => self.stop_preview(),
                 Command::RemoveChannel { channel } => self.remove_channel(channel),
                 Command::SetChannelRoute { channel, track } => {
                     if let Some(c) = self.channels.get_mut(channel) {
@@ -621,8 +644,8 @@ impl Engine {
         self.channels.push(Channel::default());
 
         for voice in &mut self.voices {
-            // Playlist audio isn't on a channel.
-            if !voice.is_active() || voice.channel == PLAYLIST {
+            // Playlist audio and previews aren't on a channel.
+            if !voice.is_active() || voice.channel == PLAYLIST || voice.channel == PREVIEW {
                 continue;
             }
 
@@ -640,6 +663,12 @@ impl Engine {
         match self.mode {
             PlayMode::Pattern(_) => 0,
             PlayMode::Song => self.start_position,
+        }
+    }
+
+    fn stop_preview(&mut self) {
+        for voice in self.voices.iter_mut().filter(|v| v.channel == PREVIEW) {
+            voice.fading = true;
         }
     }
 
@@ -879,7 +908,11 @@ impl Engine {
                     )
                 };
 
-                let gain = channel.map_or([1.0, 1.0], |c| c.fader.gain_at(i));
+                let gain = match channel {
+                    Some(c) => c.fader.gain_at(i),
+                    None if voice.channel == PREVIEW => [PREVIEW_GAIN; 2],
+                    None => [1.0, 1.0],
+                };
                 let out_l = l * gain[0] * voice.fade;
                 let out_r = r * gain[1] * voice.fade;
                 left[i] += out_l;
@@ -914,8 +947,10 @@ impl Engine {
             channel.fader.advance(frames);
         }
 
-        for voice in voices.iter().filter(|v| v.is_active() && v.channel != PLAYLIST) {
-            rack[voice.channel].was_sounding = true;
+        for voice in voices.iter().filter(|v| v.is_active()) {
+            if let Some(channel) = rack.get_mut(voice.channel) {
+                channel.was_sounding = true;
+            }
         }
 
         // The inserts, each through its effects and fader into the tracks it plays to, in an

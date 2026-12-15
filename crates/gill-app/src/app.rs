@@ -1,5 +1,6 @@
 //! The main window: the transport bar on top, then the playlist or the channel rack.
 
+mod browser;
 mod effects;
 mod mixer;
 mod playlist;
@@ -18,6 +19,7 @@ use gill_engine::{Command, MASTER, SampleData};
 
 use crate::audio::Output;
 use crate::project::{ChannelUi, ClipKind, ClipUi, DEFAULT_GAIN, Project};
+use crate::settings::Settings;
 use crate::theme::{self, *};
 use crate::widgets::{caption, chip};
 
@@ -79,6 +81,11 @@ enum Loaded {
         destination: Destination,
         sample: SampleData,
     },
+    /// A file from the browser, to hear.
+    Preview {
+        path: PathBuf,
+        sample: Arc<SampleData>,
+    },
     /// An impulse response for the convolver in this mixer slot.
     Ir {
         track: usize,
@@ -123,11 +130,21 @@ pub struct GillApp {
     selected_track: usize,
     /// An effect being dragged to another slot: its track and slot.
     fx_drag: Option<(usize, usize)>,
+    settings: Settings,
+    /// The settings as last saved: when they differ, they're saved again.
+    saved_settings: String,
+    browser: browser::BrowserState,
 }
 
 impl GillApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         theme::install(&cc.egui_ctx);
+        let settings = Settings::load();
+
+        if let Some(index) = theme::SKINS.iter().position(|s| s.name == settings.skin) {
+            theme::set_skin(&cc.egui_ctx, index);
+        }
+
         let (loaded_tx, loaded_rx) = channel();
         let mut app = Self {
             output: Output::open(),
@@ -137,7 +154,7 @@ impl GillApp {
             playing: false,
             mode: PlayMode::Pattern(0),
             view: View::Rack,
-            windows: Windows { open: [true, true, false], front: Some(View::Rack), generation: 0 },
+            windows: Windows { open: settings.windows_open, front: None, generation: 0 },
             position: 0,
             loaded_tx,
             loaded_rx,
@@ -152,6 +169,9 @@ impl GillApp {
             focus_effect: None,
             selected_track: MASTER,
             fx_drag: None,
+            saved_settings: serde_json::to_string(&settings).unwrap_or_default(),
+            browser: browser::BrowserState::default(),
+            settings,
         };
 
         app.send(Command::SetTempo(app.tempo));
@@ -317,6 +337,10 @@ impl GillApp {
                     }
                 }
                 Loaded::Ir { track, slot, ir } => self.receive_ir(track, slot, ir),
+                Loaded::Preview { path, sample } => {
+                    self.send(Command::PreviewSample(sample.clone()));
+                    self.browser.preview = Some((path, sample));
+                }
                 Loaded::Failed { file, error } => self.say(format!("Couldn't load {file}: {error}")),
             }
         }
@@ -382,6 +406,10 @@ impl eframe::App for GillApp {
                 self.toggle_window(View::Mixer);
             }
 
+            if key(egui::Key::F8) {
+                self.settings.browser_open = !self.settings.browser_open;
+            }
+
             // Escape closes the effect window opened last.
             if !self.open_effects.is_empty() && key(egui::Key::Escape) {
                 self.open_effects.pop();
@@ -438,6 +466,15 @@ impl eframe::App for GillApp {
             .frame(egui::Frame::new().fill(background()).inner_margin(egui::Margin::symmetric(20, 0)))
             .show(ui, |ui| self.status_bar(ui));
 
+        if self.settings.browser_open {
+            egui::Panel::left("browser")
+                .resizable(true)
+                .default_size(250.0)
+                .size_range(180.0..=520.0)
+                .frame(egui::Frame::new().fill(panel()).inner_margin(egui::Margin::symmetric(12, 12)))
+                .show(ui, |ui| self.browser_panel(ui));
+        }
+
         // The desk the windows sit on.
         let desk = egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(well()))
@@ -459,6 +496,8 @@ impl eframe::App for GillApp {
             .inner;
 
         self.module_windows(&ctx, desk);
+        self.browser_drag(&ctx);
+        self.keep_settings();
         self.effect_windows(&ctx);
 
         if self.song_dirty {
@@ -828,6 +867,7 @@ impl GillApp {
                     }
                 }
 
+                ui.checkbox(&mut self.settings.browser_open, "Sample browser  (F8)");
                 ui.add_enabled(false, egui::Checkbox::new(&mut false, "Piano roll (coming)"));
                 ui.separator();
 
@@ -846,6 +886,26 @@ impl GillApp {
                 }
             });
         });
+    }
+}
+
+impl GillApp {
+    /// Saves the settings when anything in them changed (window states, skin, folders...).
+    fn keep_settings(&mut self) {
+        self.settings.windows_open = self.windows.open;
+        self.settings.skin = theme::skin().name.to_owned();
+        let now = serde_json::to_string(&self.settings).unwrap_or_default();
+
+        if now != self.saved_settings {
+            self.saved_settings = now;
+            self.save_settings();
+        }
+    }
+
+    fn save_settings(&mut self) {
+        if let Err(e) = self.settings.save() {
+            self.say(format!("Couldn't save the settings: {e}"));
+        }
     }
 }
 
