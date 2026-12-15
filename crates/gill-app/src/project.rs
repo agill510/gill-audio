@@ -47,6 +47,111 @@ pub enum ClipKind {
     Audio(Arc<SampleData>),
 }
 
+/// An audio clip's own settings (double-click the clip): its level, pitch and so on. The audio it
+/// plays is made from the original with these, on a background thread, when they change.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ClipSettings {
+    pub gain_db: f32,
+    /// -1 left to 1 right (balance).
+    pub pan: f32,
+    pub semitones: i32,
+    pub cents: i32,
+    /// Stretch keeps the length when the pitch changes (and lets it be changed on its own);
+    /// otherwise the clip is resampled, pitch and speed together.
+    pub stretch_mode: bool,
+    /// How long, as a share of its length (stretch mode): 2.0 is twice as long.
+    pub stretch: f32,
+    pub reverse: bool,
+    /// Brings the loudest point up (or down) to just under 0 dB.
+    pub normalize: bool,
+    pub fade_in_ms: f32,
+    pub fade_out_ms: f32,
+}
+
+impl Default for ClipSettings {
+    fn default() -> Self {
+        Self {
+            gain_db: 0.0,
+            pan: 0.0,
+            semitones: 0,
+            cents: 0,
+            stretch_mode: false,
+            stretch: 1.0,
+            reverse: false,
+            normalize: false,
+            fade_in_ms: 0.0,
+            fade_out_ms: 0.0,
+        }
+    }
+}
+
+/// An audio clip with settings of its own: the original audio, and the settings.
+#[derive(Clone)]
+pub struct ClipEdit {
+    pub original: Arc<SampleData>,
+    pub settings: ClipSettings,
+}
+
+/// The audio a clip plays: the original, changed by its settings. Keeps the original's name and
+/// file (a project saves the file, and the settings).
+pub fn process_clip(original: &SampleData, s: &ClipSettings, sample_rate: f64) -> SampleData {
+    use gill_engine::gill_dsp::stretch;
+
+    let ratio = 2f64.powf((s.semitones as f64 + s.cents as f64 / 100.0) / 12.0);
+    let (mut left, mut right) = if s.stretch_mode {
+        let (l, r) = stretch::time_stretch(&original.left, &original.right, ratio * s.stretch.clamp(0.25, 4.0) as f64);
+        if (ratio - 1.0).abs() < 1e-9 { (l, r) } else { (stretch::resample(&l, ratio), stretch::resample(&r, ratio)) }
+    } else if (ratio - 1.0).abs() < 1e-9 {
+        (original.left.clone(), original.right.clone())
+    } else {
+        (stretch::resample(&original.left, ratio), stretch::resample(&original.right, ratio))
+    };
+
+    let frames = left.len().min(right.len());
+    left.truncate(frames);
+    right.truncate(frames);
+
+    if s.reverse {
+        left.reverse();
+        right.reverse();
+    }
+
+    let mut gain = 10f32.powf(s.gain_db / 20.0);
+
+    if s.normalize {
+        let peak = left.iter().chain(&right).fold(0.0f32, |m, v| m.max(v.abs()));
+
+        if peak > 1e-6 {
+            gain *= 0.989 / peak; // -0.1 dB
+        }
+    }
+
+    let pan = s.pan.clamp(-1.0, 1.0);
+    let (gl, gr) = (gain * (1.0 - pan).min(1.0), gain * (1.0 + pan).min(1.0));
+    let fade_in = (s.fade_in_ms.max(0.0) as f64 * 0.001 * sample_rate) as usize;
+    let fade_out = (s.fade_out_ms.max(0.0) as f64 * 0.001 * sample_rate) as usize;
+
+    for i in 0..frames {
+        let mut g = 1.0f32;
+
+        if i < fade_in {
+            g *= i as f32 / fade_in as f32;
+        }
+
+        if frames - i <= fade_out {
+            g *= (frames - i) as f32 / fade_out as f32;
+        }
+
+        left[i] *= gl * g;
+        right[i] *= gr * g;
+    }
+
+    let mut processed = SampleData::from_channels(original.name.clone(), left, right);
+    processed.path = original.path.clone();
+    processed
+}
+
 /// A clip on the playlist; times in ticks ([`TICKS_PER_STEP`] to a sixteenth note).
 #[derive(Clone)]
 pub struct ClipUi {
@@ -55,6 +160,8 @@ pub struct ClipUi {
     pub length: u64,
     pub offset: u64,
     pub kind: ClipKind,
+    /// An audio clip's own settings, if it has been given any.
+    pub edit: Option<ClipEdit>,
 }
 
 impl ClipUi {
@@ -432,6 +539,7 @@ mod tests {
             length: 16 * TICKS_PER_STEP,
             offset: 0,
             kind: ClipKind::Pattern(0),
+            edit: None,
         });
         project.tracks[2].muted = true;
         let song = project.song();
@@ -440,6 +548,24 @@ mod tests {
         assert!(song.is_track_muted(2) && !song.is_track_muted(1));
         assert_eq!(project.end(), 32);
         assert_eq!(project.tracks.len(), DEFAULT_TRACKS);
+    }
+
+    #[test]
+    fn clip_settings_shape_the_audio() {
+        let original = SampleData::from_channels("tone", vec![0.5; 4800], vec![0.5; 4800]);
+        let plain = process_clip(&original, &ClipSettings::default(), 48_000.0);
+        assert_eq!(plain.left, original.left);
+
+        let octave_up = ClipSettings { semitones: 12, ..ClipSettings::default() };
+        assert_eq!(process_clip(&original, &octave_up, 48_000.0).frames(), 2400, "resampled: half as long");
+
+        let kept = ClipSettings { semitones: 12, stretch_mode: true, ..ClipSettings::default() };
+        assert!((process_clip(&original, &kept, 48_000.0).frames() as i64 - 4800).abs() < 4, "stretched: as long");
+
+        let shaped = ClipSettings { normalize: true, pan: 1.0, fade_in_ms: 50.0, reverse: true, ..ClipSettings::default() };
+        let out = process_clip(&original, &shaped, 48_000.0);
+        assert!(out.left.iter().all(|v| v.abs() < 1e-6), "panned hard right");
+        assert!(out.right[0].abs() < 1e-6 && (out.right[3000] - 0.989).abs() < 1e-3, "faded in, then normalised");
     }
 
     #[test]

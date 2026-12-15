@@ -841,3 +841,23 @@ fn previews_can_loop_and_stop_at_a_limit() {
     assert!(out[2000].abs() > 0.3 && out[4000].abs() < 1e-6, "stopped at the limit");
     handle.collect_garbage();
 }
+
+#[test]
+fn previews_pause_where_they_are_and_report_it() {
+    let (mut handle, mut engine) = setup(120.0);
+    let long = Arc::new(SampleData::from_channels("long", vec![0.5; 48_000], vec![0.5; 48_000]));
+    assert_eq!(handle.shared.preview_position(), None);
+    handle.send(Command::PreviewSample { sample: long, looped: false, limit: None });
+    render(&mut engine, 1024, 256);
+    let at = handle.shared.preview_position().unwrap();
+    assert!((768..=1024).contains(&at), "{at}");
+    handle.send(Command::PausePreview(true));
+    let out = render(&mut engine, 1024, 256);
+    assert!(out.iter().all(|v| v.abs() < 1e-6), "silent while paused");
+    assert!(handle.shared.preview_position().unwrap() - at <= 256, "held its place");
+    handle.send(Command::PausePreview(false));
+    assert!(render(&mut engine, 256, 256)[100].abs() > 0.3, "goes on");
+    handle.send(Command::StopPreview);
+    render(&mut engine, 2048, 256);
+    assert_eq!(handle.shared.preview_position(), None);
+}

@@ -85,6 +85,9 @@ pub struct ClipFile {
     pub pattern: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio: Option<SampleRef>,
+    /// An audio clip's own settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit: Option<crate::project::ClipSettings>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -207,6 +210,7 @@ impl ProjectFile {
                         ClipKind::Audio(sample) => Some(sample_ref(sample)),
                         ClipKind::Pattern(_) => None,
                     },
+                    edit: c.edit.as_ref().map(|e| e.settings.clone()),
                 })
                 .collect(),
             tracks: project.tracks.iter().map(|t| TrackFile { name: t.name.clone(), muted: t.muted, route: t.route }).collect(),
@@ -317,12 +321,24 @@ impl ProjectFile {
             .iter()
             .filter(|c| c.track < tracks)
             .filter_map(|c| {
-                let kind = match (c.pattern, &c.audio) {
-                    (Some(i), _) if i < patterns => ClipKind::Pattern(i),
-                    (_, Some(audio)) => ClipKind::Audio(sample(audio)),
+                let (kind, edit) = match (c.pattern, &c.audio) {
+                    (Some(i), _) if i < patterns => (ClipKind::Pattern(i), None),
+                    (_, Some(audio)) => {
+                        let original = sample(audio);
+
+                        match &c.edit {
+                            // The clip's settings make its audio again (here: projects are opened off
+                            // the UI thread, and going back in the History is rare enough).
+                            Some(settings) if *settings != crate::project::ClipSettings::default() => {
+                                let processed = Arc::new(crate::project::process_clip(&original, settings, sample_rate));
+                                (ClipKind::Audio(processed), Some(crate::project::ClipEdit { original, settings: settings.clone() }))
+                            }
+                            _ => (ClipKind::Audio(original), None),
+                        }
+                    }
                     _ => return None,
                 };
-                Some(ClipUi { track: c.track, start: c.start, length: c.length.max(1), offset: c.offset, kind })
+                Some(ClipUi { track: c.track, start: c.start, length: c.length.max(1), offset: c.offset, kind, edit })
             })
             .collect();
 
@@ -397,8 +413,8 @@ mod tests {
             level: 0.0,
         });
         project.set_step(0, 4, true);
-        project.clips.push(ClipUi { track: 3, start: 5, length: 16 * TICKS_PER_STEP, offset: 0, kind: ClipKind::Pattern(0) });
-        project.clips.push(ClipUi { track: 4, start: 96, length: 40, offset: 7, kind: ClipKind::Audio(kick.clone()) });
+        project.clips.push(ClipUi { track: 3, start: 5, length: 16 * TICKS_PER_STEP, offset: 0, kind: ClipKind::Pattern(0), edit: None });
+        project.clips.push(ClipUi { track: 4, start: 96, length: 40, offset: 7, kind: ClipKind::Audio(kick.clone()), edit: None });
         project.mixer[1].name = "Kick".into();
         project.mixer[1].gain = 0.5;
         let mut eq = EffectUi::new(Kind::Eq, 48_000.0);

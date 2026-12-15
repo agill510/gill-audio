@@ -19,10 +19,15 @@ const MAX_TAKE_SECONDS: f64 = 595.0;
 
 pub(super) struct Recording {
     recorder: Recorder,
-    track: usize,
+    pub track: usize,
     /// Where recording started, in steps.
-    start: u64,
+    pub start: u64,
+    /// The take so far as loudness, a hundred readings a second, for drawing it as it comes in.
+    pub peaks: Vec<f32>,
 }
+
+/// Loudness readings per second of a take being drawn.
+pub(super) const PEAKS_PER_SECOND: f64 = 100.0;
 
 impl GillApp {
     /// The round button beside Play.
@@ -107,7 +112,7 @@ impl GillApp {
         let start = self.position;
         let track = self.free_track(start);
         self.say(format!("Recording from {} onto {}…", recorder.device, self.project.tracks[track].name));
-        self.recording = Some(Recording { recorder, track, start });
+        self.recording = Some(Recording { recorder, track, start, peaks: Vec::new() });
         self.set_mode(PlayMode::Song);
         self.output.play_heard_at.store(0, std::sync::atomic::Ordering::Relaxed);
         self.playing = true;
@@ -124,6 +129,16 @@ impl GillApp {
         r.recorder.level *= 0.85;
         r.recorder.collect();
 
+        // The new audio's loudness, for the playlist to draw.
+        let per_peak = (r.recorder.sample_rate as f64 / PEAKS_PER_SECOND) as usize;
+
+        while (r.peaks.len() + 1) * per_peak <= r.recorder.left.len() {
+            let from = r.peaks.len() * per_peak;
+            let to = from + per_peak;
+            let peak = r.recorder.left[from..to].iter().chain(&r.recorder.right[from..to]).fold(0.0f32, |m, v| m.max(v.abs()));
+            r.peaks.push(peak.min(1.0));
+        }
+
         // Takes are loaded like any sample, which allows up to 10 minutes.
         if r.recorder.seconds() >= MAX_TAKE_SECONDS {
             self.stop_recording();
@@ -132,7 +147,7 @@ impl GillApp {
     }
 
     pub(super) fn stop_recording(&mut self) {
-        let Some(Recording { recorder, track, start }) = self.recording.take() else {
+        let Some(Recording { recorder, track, start, .. }) = self.recording.take() else {
             return;
         };
 

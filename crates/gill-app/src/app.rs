@@ -1,6 +1,7 @@
 //! The main window: the transport bar on top, then the playlist or the channel rack.
 
 mod browser;
+mod clip_window;
 mod effects;
 mod files;
 mod history;
@@ -97,6 +98,13 @@ enum Loaded {
         destination: Destination,
         sample: SampleData,
     },
+    /// An audio clip's audio made again with new settings.
+    ClipProcessed {
+        clip: usize,
+        original: Arc<SampleData>,
+        settings: crate::project::ClipSettings,
+        sample: Arc<SampleData>,
+    },
     /// A project file, with its samples loaded.
     Project {
         path: Option<PathBuf>,
@@ -158,6 +166,7 @@ pub struct GillApp {
     /// A mixer track's effects being saved as a preset: the track, and the name so far.
     preset_naming: Option<(usize, String)>,
     plugin_picker: plugins::PluginPicker,
+    clip_window: Option<clip_window::ClipWindow>,
     history: history::History,
     /// Every sample and impulse response the project has used, by file, for going back in the History.
     sample_cache: HashMap<PathBuf, Arc<SampleData>>,
@@ -216,6 +225,7 @@ impl GillApp {
             fx_drag: None,
             preset_naming: None,
             plugin_picker: plugins::PluginPicker::default(),
+            clip_window: None,
             history: history::History::new("New project", String::new()),
             sample_cache: HashMap::new(),
             ir_cache: HashMap::new(),
@@ -402,7 +412,7 @@ impl GillApp {
                             let length = self.project.natural_length(&kind, self.tempo, self.sample_rate());
                             let track = track.min(self.project.tracks.len() - 1);
                             self.playlist.brush = Some(kind.clone());
-                            self.project.clips.push(ClipUi { track, start, length, offset: 0, kind });
+                            self.project.clips.push(ClipUi { track, start, length, offset: 0, kind, edit: None });
                             self.song_dirty = true;
                         }
                         Destination::Channel(_) => {}
@@ -411,6 +421,11 @@ impl GillApp {
                 Loaded::Ir { track, slot, ir, path } => self.receive_ir(track, slot, ir, path),
                 Loaded::Project { path, file, loaded, reopened } => self.receive_project(path, *file, *loaded, reopened),
                 Loaded::Preview { path, sample } => self.receive_preview(path, sample),
+                Loaded::ClipProcessed { clip, original, settings, sample } => {
+                    // (Not counted in `loading`: undo it.)
+                    self.loading += 1;
+                    self.receive_clip(clip, original, settings, sample);
+                }
                 Loaded::Failed { file, error } => self.say(format!("Couldn't load {file}: {error}")),
             }
         }
@@ -478,6 +493,14 @@ impl eframe::App for GillApp {
 
             if key(egui::Key::F8) {
                 self.settings.browser_open = !self.settings.browser_open;
+            }
+
+            // Delete (or Backspace) removes the clip selected on the playlist.
+            if self.windows.open[View::Playlist as usize]
+                && self.playlist.selected_clip.is_some()
+                && (key(egui::Key::Delete) || key(egui::Key::Backspace))
+            {
+                self.delete_selected_clip();
             }
 
             // Escape closes the effect window opened last.
@@ -573,6 +596,7 @@ impl eframe::App for GillApp {
         self.unsaved_dialog(&ctx);
         self.preset_name_dialog(&ctx);
         self.delete_takes_dialog(&ctx);
+        self.clip_window(&ctx);
         self.playback_bar(&ctx);
         self.plugin_picker_window(&ctx);
         self.file_shortcuts(&ctx);

@@ -65,6 +65,8 @@ pub(super) struct PlaylistState {
     pub selection: Option<(u64, u64)>,
     /// When the ruler was last pressed, to tell a double-click (and drag) from a click.
     last_ruler_press: f64,
+    /// The clip clicked last: Delete (or Backspace) removes it.
+    pub selected_clip: Option<usize>,
 }
 
 impl Default for PlaylistState {
@@ -78,6 +80,7 @@ impl Default for PlaylistState {
             grid: Rect::NOTHING,
             selection: None,
             last_ruler_press: f64::NEG_INFINITY,
+            selected_clip: None,
         }
     }
 }
@@ -153,6 +156,7 @@ impl GillApp {
         let painter = ui.painter_at(area);
         self.draw_grid(&painter, grid);
         self.draw_clips(&ui.painter_at(grid));
+        self.draw_recording(&ui.painter_at(grid));
         self.draw_ruler(&painter, ruler);
         self.draw_headers(ui, &painter, headers);
 
@@ -175,6 +179,18 @@ impl GillApp {
                 text_dim(),
             );
             painter.text(grid.center() + vec2(0.0, 16.0), Align2::CENTER_CENTER, "or drop audio files here", sans(13.5), text_faint());
+        }
+    }
+
+    /// Deletes the selected clip (Delete or Backspace).
+    pub(super) fn delete_selected_clip(&mut self) -> bool {
+        match self.playlist.selected_clip.take() {
+            Some(i) if i < self.project.clips.len() => {
+                self.project.clips.remove(i);
+                self.song_dirty = true;
+                true
+            }
+            _ => false,
         }
     }
 
@@ -279,6 +295,7 @@ impl GillApp {
         if response.secondary_clicked() {
             if let Some(i) = self.clip_at(p) {
                 self.project.clips.remove(i);
+                self.playlist.selected_clip = None;
                 self.song_dirty = true;
             }
 
@@ -286,11 +303,13 @@ impl GillApp {
         }
 
         if response.double_clicked() {
-            if let Some(i) = self.clip_at(p)
-                && let ClipKind::Pattern(pattern) = self.project.clips[i].kind
-            {
-                self.select_pattern(pattern);
-                self.show_window(View::Rack);
+            match self.clip_at(p).map(|i| (i, self.project.clips[i].kind.clone())) {
+                Some((_, ClipKind::Pattern(pattern))) => {
+                    self.select_pattern(pattern);
+                    self.show_window(View::Rack);
+                }
+                Some((i, ClipKind::Audio(_))) => self.open_clip_window(i),
+                None => {}
             }
 
             return;
@@ -299,9 +318,11 @@ impl GillApp {
         if ui.input(|i| i.pointer.primary_pressed()) && grid.contains(p) {
             match self.clip_at(p) {
                 Some(i) if (self.clip_rect(&self.project.clips[i]).right() - p.x) < EDGE => {
+                    self.playlist.selected_clip = Some(i);
                     self.playlist.drag = Some(Drag::Resize { clip: i })
                 }
                 Some(i) => {
+                    self.playlist.selected_clip = Some(i);
                     let clip = &self.project.clips[i];
                     self.playlist.drag =
                         Some(Drag::Move { clip: i, grab: tick - clip.start as f64, track_grab: track - clip.track as i64 });
@@ -318,7 +339,8 @@ impl GillApp {
                     let kind = self.brush();
                     let start = if free { tick as u64 } else { self.playlist.snap_down(tick as u64) };
                     let length = self.project.natural_length(&kind, self.tempo, self.sample_rate());
-                    self.project.clips.push(ClipUi { track: track as usize, start, length, offset: 0, kind });
+                    self.project.clips.push(ClipUi { track: track as usize, start, length, offset: 0, kind, edit: None });
+                    self.playlist.selected_clip = Some(self.project.clips.len() - 1);
                     self.playlist.drag = Some(Drag::Move { clip: self.project.clips.len() - 1, grab: tick - start as f64, track_grab: 0 });
                     self.song_dirty = true;
                 }
@@ -494,6 +516,52 @@ impl GillApp {
         }
     }
 
+    /// While recording: the take so far, growing on its track, drawn as it comes in.
+    fn draw_recording(&self, painter: &egui::Painter) {
+        let Some(recording) = &self.recording else {
+            return;
+        };
+
+        let state = &self.playlist;
+        let grid = painter.clip_rect();
+        let step_seconds = 60.0 / self.tempo / STEPS_PER_BEAT as f64;
+        let seconds = recording.peaks.len() as f64 / super::recording::PEAKS_PER_SECOND;
+        let top = state.y_of(recording.track);
+        let rect = Rect::from_min_max(
+            pos2(state.x_of(recording.start as f64), top + 3.0),
+            pos2(
+                state.x_of(recording.start as f64 + seconds / step_seconds).max(state.x_of(recording.start as f64) + 4.0),
+                top + TRACK_HEIGHT - 3.0,
+            ),
+        );
+
+        if !rect.intersects(grid) {
+            return;
+        }
+
+        painter.rect_filled(rect, CornerRadius::same(4), warning().gamma_multiply(0.12));
+        let body = Rect::from_min_max(pos2(rect.left(), rect.top() + 15.0), pos2(rect.right(), rect.bottom() - 3.0));
+        let (middle, half) = (body.center().y, body.height() * 0.5);
+
+        for x in rect.left().max(grid.left()) as i32..rect.right().min(grid.right()) as i32 {
+            let at = (state.step_at(x as f32) - recording.start as f64) * step_seconds * super::recording::PEAKS_PER_SECOND;
+
+            if let Some(&level) = recording.peaks.get(at.max(0.0) as usize) {
+                let h = level.sqrt() * half;
+                painter.vline(x as f32 + 0.5, (middle - h)..=(middle + h), Stroke::new(1.0, warning()));
+            }
+        }
+
+        painter.rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.5, warning()), StrokeKind::Inside);
+        painter.text(
+            pos2(rect.left().max(grid.left()) + 6.0, rect.top() + 8.0),
+            Align2::LEFT_CENTER,
+            "\u{25cf} REC",
+            mono_bold(10.0),
+            warning(),
+        );
+    }
+
     fn draw_clips(&self, painter: &egui::Painter) {
         let state = &self.playlist;
         let step_frames = self.sample_rate() * 60.0 / self.tempo / STEPS_PER_BEAT as f64;
@@ -570,12 +638,14 @@ impl GillApp {
                 }
             }
 
-            painter.rect_stroke(
-                rect,
-                CornerRadius::same(4),
-                Stroke::new(1.0, fade(if audio { wave().gamma_multiply(0.7) } else { accent() })),
-                StrokeKind::Inside,
-            );
+            let selected =
+                state.selected_clip.is_some_and(|i| std::ptr::eq(&self.project.clips[i.min(self.project.clips.len() - 1)], clip));
+            let stroke = if selected {
+                Stroke::new(2.0, text())
+            } else {
+                Stroke::new(1.0, fade(if audio { wave().gamma_multiply(0.7) } else { accent() }))
+            };
+            painter.rect_stroke(rect, CornerRadius::same(4), stroke, StrokeKind::Inside);
 
             if rect.width() > 34.0 {
                 let name = elide(&self.project.clip_name(&clip.kind), ((rect.width() - 12.0) / 6.5).max(3.0) as usize);

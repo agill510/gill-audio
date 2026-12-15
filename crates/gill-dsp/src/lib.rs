@@ -19,6 +19,7 @@ pub mod eq;
 pub mod limiter;
 pub mod reverb;
 pub mod saturator;
+pub mod stretch;
 
 pub use params::{ParamInfo, Scale, Unit};
 

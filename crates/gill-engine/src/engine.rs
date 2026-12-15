@@ -6,7 +6,7 @@
 //! hands it back to the UI side to be freed there (see [`EngineHandle::collect_garbage`]).
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
 
 use gill_dsp::Effect;
@@ -113,6 +113,8 @@ pub enum Command {
         limit: Option<usize>,
     },
     StopPreview,
+    /// Holds the preview where it is (true), or lets it go on (false).
+    PausePreview(bool),
     /// Removes a channel: the ones after it move up a place, and its sounds stop.
     RemoveChannel {
         channel: usize,
@@ -179,6 +181,8 @@ pub struct Shared {
     step: AtomicUsize,
     /// How far into the current step playback is, 0..1 (f32 bits).
     step_fraction: AtomicU32,
+    /// Where the preview is, in frames of its sample (`u64::MAX`: nothing previewing).
+    preview_position: AtomicU64,
     /// Highest share of the time budget used by one audio callback since the UI last looked (f32 bits).
     load: AtomicU32,
     /// Highest level each channel produced since the UI last looked (f32 bits).
@@ -202,6 +206,11 @@ impl Shared {
     /// Where playback is, in steps with their fraction: for a clock that moves smoothly.
     pub fn position(&self) -> f64 {
         self.step() as f64 + f32::from_bits(self.step_fraction.load(Ordering::Relaxed)) as f64
+    }
+
+    /// Where the browser's preview is, in frames of its sample; `None` when nothing is previewing.
+    pub fn preview_position(&self) -> Option<u64> {
+        Some(self.preview_position.load(Ordering::Relaxed)).filter(|&p| p != u64::MAX)
     }
 
     /// Peak audio-thread load since the last call: 1.0 means a callback took all of its time.
@@ -318,6 +327,7 @@ pub struct Engine {
     playing: bool,
     metronome: bool,
     looping: bool,
+    preview_paused: bool,
     range: Option<(u64, u64)>,
     song: Arc<Song>,
     mode: PlayMode,
@@ -354,6 +364,7 @@ pub fn new(sample_rate: u32) -> (EngineHandle, Engine) {
         playing: AtomicBool::new(false),
         step: AtomicUsize::new(0),
         step_fraction: AtomicU32::new(0),
+        preview_position: AtomicU64::new(u64::MAX),
         load: AtomicU32::new(0),
         channel_peak: (0..MAX_CHANNELS).map(|_| AtomicU32::new(0)).collect(),
         track_peak: (0..MIXER_TRACKS).map(|_| [AtomicU32::new(0), AtomicU32::new(0)]).collect(),
@@ -370,6 +381,7 @@ pub fn new(sample_rate: u32) -> (EngineHandle, Engine) {
         playing: false,
         metronome: false,
         looping: true,
+        preview_paused: false,
         range: None,
         song: Arc::new(Song { patterns: vec![crate::song::Pattern::new(STEPS_PER_BAR)], ..Song::default() }),
         mode: PlayMode::Pattern(0),
@@ -572,6 +584,7 @@ impl Engine {
                 Command::Preview { channel } => self.start_voice(channel, 1.0, 0),
                 Command::PreviewSample { sample, looped, limit } => {
                     self.stop_preview();
+                    self.preview_paused = false;
                     self.claim_voice(Voice {
                         sample: Some(sample),
                         channel: PREVIEW,
@@ -587,6 +600,7 @@ impl Engine {
                     });
                 }
                 Command::StopPreview => self.stop_preview(),
+                Command::PausePreview(paused) => self.preview_paused = paused,
                 Command::RemoveChannel { channel } => self.remove_channel(channel),
                 Command::SetChannelRoute { channel, track } => {
                     if let Some(c) = self.channels.get_mut(channel) {
@@ -941,7 +955,20 @@ impl Engine {
     }
 
     fn render(&mut self, output: &mut [f32], channels: usize, frames: usize) {
-        let Engine { voices, channels: rack, mixer, routing, song, garbage, shared, fade_step, ramp_frames, sample_rate, .. } = self;
+        let Engine {
+            voices,
+            channels: rack,
+            mixer,
+            routing,
+            song,
+            garbage,
+            shared,
+            fade_step,
+            ramp_frames,
+            sample_rate,
+            preview_paused,
+            ..
+        } = self;
 
         for track in mixer.iter_mut() {
             track.has_input = false;
@@ -955,10 +982,21 @@ impl Engine {
         }
 
         // Voices, each into its mixer track.
+        let mut preview_at = u64::MAX;
+
         for voice in voices.iter_mut() {
             let Some(sample) = voice.sample.as_ref() else {
                 continue;
             };
+
+            // A paused preview holds its place.
+            if voice.channel == PREVIEW && !voice.fading {
+                preview_at = voice.position as u64;
+
+                if *preview_paused {
+                    continue;
+                }
+            }
 
             // Audio clips play at their own level, through their playlist track's mixer track;
             // channels through their rack settings and routing.
@@ -1035,6 +1073,8 @@ impl Engine {
         for channel in rack.iter_mut() {
             channel.fader.advance(frames);
         }
+
+        shared.preview_position.store(preview_at, Ordering::Relaxed);
 
         for voice in voices.iter().filter(|v| v.is_active()) {
             if let Some(channel) = rack.get_mut(voice.channel) {

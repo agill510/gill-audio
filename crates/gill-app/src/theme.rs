@@ -338,6 +338,9 @@ fn apply_style(ctx: &egui::Context) {
         v.selection.stroke = Stroke::new(1.0, accent());
         v.hyperlink_color = accent_bright();
         v.window_corner_radius = CornerRadius::same(RADIUS);
+        // Sliders: filled up to the handle, which is round.
+        v.slider_trailing_fill = true;
+        v.handle_shape = egui::style::HandleShape::Circle;
         v.menu_corner_radius = CornerRadius::same(RADIUS);
 
         let radius = CornerRadius::same(RADIUS);

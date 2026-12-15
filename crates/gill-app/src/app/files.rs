@@ -187,6 +187,7 @@ impl GillApp {
         self.remember_samples();
 
         if keep_view {
+            self.playlist.selected_clip = None;
             self.project.current_pattern = self.project.current_pattern.min(self.project.patterns.len() - 1);
             self.open_effects.retain(|&(t, s)| self.project.mixer[t].effects[s].is_some());
         } else {

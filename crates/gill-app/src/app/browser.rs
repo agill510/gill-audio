@@ -65,6 +65,8 @@ pub(super) struct Preview {
     limited: bool,
     /// The bar shows (until closed).
     shown: bool,
+    /// Held where it is (the bar's pause).
+    paused: bool,
 }
 
 #[derive(Default)]
@@ -540,7 +542,8 @@ impl GillApp {
     /// A file to hear has loaded: play it once, and remember it in the History.
     pub(super) fn receive_preview(&mut self, path: PathBuf, sample: Arc<SampleData>) {
         let (looped, limited) = self.browser.preview.as_ref().map_or((false, true), |p| (p.looped, p.limited));
-        self.browser.preview = Some(Preview { path: path.clone(), sample, started: Instant::now(), looped, limited, shown: true });
+        self.browser.preview =
+            Some(Preview { path: path.clone(), sample, started: Instant::now(), looped, limited, shown: true, paused: false });
         self.play_preview(None);
 
         let recent = &mut self.settings.recent_playbacks;
@@ -563,6 +566,7 @@ impl GillApp {
 
         preview.started = Instant::now();
         preview.shown = true;
+        preview.paused = false;
         let limit = preview.limited.then_some((PREVIEW_LIMIT_SECONDS * rate) as usize);
         let command = Command::PreviewSample { sample: preview.sample.clone(), looped: preview.looped, limit };
         self.send(command);
@@ -578,11 +582,12 @@ impl GillApp {
         };
 
         let seconds = preview.sample.frames() as f64 / rate;
-        let plays_for = if preview.limited { seconds.min(PREVIEW_LIMIT_SECONDS) } else { seconds };
-        let elapsed = preview.started.elapsed().as_secs_f64();
-        let playing = preview.looped || elapsed < plays_for;
+        // Where it is, as the engine reports it (none: it has finished or was stopped).
+        let position = self.output.handle.shared.preview_position();
+        let playing = position.is_some() && !preview.paused;
         let progress =
-            if preview.looped { (elapsed % seconds.max(1e-3)) / seconds.max(1e-3) } else { (elapsed / seconds.max(1e-3)).min(1.0) };
+            position.map_or(if preview.paused { 0.0 } else { 1.0 }, |p| p as f64 / preview.sample.frames().max(1) as f64).min(1.0);
+        let paused = preview.paused && position.is_some();
         let name = preview.path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
         let (looped, limited) = (preview.looped, preview.limited);
         let mut action = None;
@@ -599,8 +604,21 @@ impl GillApp {
                     .shadow(egui::epaint::Shadow { offset: [0, 6], blur: 18, spread: 0, color: background().gamma_multiply(0.8) })
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            if ui.button(if playing { "\u{21ba}" } else { "\u{25b6}" }).on_hover_text("Play it again").clicked() {
+                            if ui.button("\u{21ba}").on_hover_text("From the start").clicked() {
                                 action = Some("play");
+                            }
+
+                            let (icon, hint) =
+                                if playing { ("\u{23f8}", "Pause") } else { ("\u{25b6}", if paused { "Go on" } else { "Play" }) };
+
+                            if ui.button(icon).on_hover_text(hint).clicked() {
+                                action = Some(if playing {
+                                    "pause"
+                                } else if paused {
+                                    "resume"
+                                } else {
+                                    "play"
+                                });
                             }
 
                             if ui.button("\u{25a0}").on_hover_text("Stop").clicked() {
@@ -656,7 +674,21 @@ impl GillApp {
 
         match action {
             Some("play") => self.play_preview(None),
-            Some("stop") => self.send(Command::StopPreview),
+            Some("stop") => {
+                self.send(Command::StopPreview);
+
+                if let Some(p) = self.browser.preview.as_mut() {
+                    p.paused = false;
+                }
+            }
+            Some("pause") | Some("resume") => {
+                let pause = action == Some("pause");
+                self.send(Command::PausePreview(pause));
+
+                if let Some(p) = self.browser.preview.as_mut() {
+                    p.paused = pause;
+                }
+            }
             Some("loop") => self.play_preview(Some(!looped)),
             Some("limit") => {
                 if let Some(p) = self.browser.preview.as_mut() {
