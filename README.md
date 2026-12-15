@@ -48,28 +48,27 @@ The plugins install into `~/Library/Audio/Plug-Ins/VST3` and `Components`; resca
 
 ## Run it on a Mac
 
-One-time setup:
+**One-time setup** (in Terminal: press Cmd+Space, type Terminal, press Enter):
 
-1. Install Xcode's command-line tools: `xcode-select --install`
-2. Install Rust from [rustup.rs](https://rustup.rs) (the one-line command on that page), then open a new Terminal window.
+1. Apple's command-line tools: `xcode-select --install`, and click Install in the window that opens.
+2. Rust: `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`, then press Enter at its
+   question. Close Terminal and open a new one.
+3. The code: install [GitHub Desktop](https://desktop.github.com), sign in, then **File > Clone
+   repository > agill510/gill-audio**. It goes into `Documents/GitHub/gill-audio`.
 
-Then, in the `gill-audio` folder:
-
-```sh
-cargo run --release
-```
-
-The first build downloads the libraries and takes a few minutes; after that it starts in seconds.
-
-To get a normal app you can keep in Applications and double-click:
+**Build and install** (Terminal):
 
 ```sh
-scripts/make-macos-app.sh
-open target
+cd ~/Documents/GitHub/gill-audio
+scripts/install-mac.sh
 ```
 
-and drag **Gill Audio.app** to Applications. It isn't signed by Apple, so the first time macOS
-blocks it: open it once, then **System Settings > Privacy & Security > Open Anyway**.
+The first build takes a few minutes; then Gill Audio is in Applications and opens. Add
+`--plugins` to build the AG plugins too (VST3 and AU, for FL Studio, Ableton and Reason; needs
+[CMake](https://cmake.org/download)).
+
+**Update:** in GitHub Desktop, **Fetch origin** then **Pull origin**; then run
+`scripts/install-mac.sh` again (a minute or so after the first time).
 
 GitHub can also build it for you: **Actions** tab > **Build** > **Run workflow**, then download
 `Gill-Audio-macOS` from that run's **Artifacts**. It only runs when asked, because macOS minutes
