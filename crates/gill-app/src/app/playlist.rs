@@ -554,36 +554,77 @@ impl GillApp {
             painter.rect_filled(row, CornerRadius::same(RADIUS), panel());
             painter.rect_stroke(row, CornerRadius::same(RADIUS), Stroke::new(1.0, line()), StrokeKind::Inside);
 
-            // The light mutes the track.
+            // The light: click to mute, right-click to hear only this track (again for all).
             let light = Rect::from_center_size(pos2(row.left() + 16.0, row.center().y), vec2(22.0, 22.0));
             let lit = if t.muted { text_faint().gamma_multiply(0.5) } else { accent() };
             painter.circle_filled(light.center(), 4.5, lit);
-            painter.text(
-                pos2(row.left() + 32.0, row.center().y),
-                Align2::LEFT_CENTER,
-                &t.name,
-                sans_medium(13.0),
-                if t.muted { text_dim() } else { text() },
-            );
+            let visible = light.intersect(headers);
 
-            // The rest of the header: right-click to choose the mixer track its audio plays through.
-            let name_area = Rect::from_min_max(pos2(light.right(), row.top()), row.max).intersect(headers);
+            if visible.is_positive() {
+                let response = ui.interact(visible, ui.scope_id().with(("track-light", track)), Sense::click());
 
-            if name_area.is_positive() {
-                let response = ui.interact(name_area, ui.scope_id().with(("track-name", track)), Sense::click());
+                if response.clicked() {
+                    self.project.tracks[track].muted = !self.project.tracks[track].muted;
+                    self.song_dirty = true;
+                }
+
+                if response.secondary_clicked() {
+                    let muted: Vec<bool> = self.project.tracks.iter().map(|t| t.muted).collect();
+
+                    for (t, m) in self.project.tracks.iter_mut().zip(crate::project::solo_flags(&muted, track)) {
+                        t.muted = m;
+                    }
+
+                    self.song_dirty = true;
+                }
+
+                let t = &self.project.tracks[track];
+                response.on_hover_text(if t.muted {
+                    "Muted: click to unmute · right-click to solo"
+                } else {
+                    "Click to mute · right-click to hear only this track"
+                });
+            }
+
+            // The name: hover and click to rename (where the whole row shows).
+            let t = &self.project.tracks[track];
+            let name_rect = Rect::from_min_max(pos2(light.right() + 2.0, row.top() + 6.0), pos2(row.right() - 36.0, row.bottom() - 6.0));
+            let color = if t.muted { text_dim() } else { text() };
+
+            if headers.contains_rect(row) {
+                let name = t.name.clone();
+
+                if let Some(renamed) =
+                    crate::widgets::inline_name(ui, name_rect, ui.scope_id().with(("track-name", track)), &name, sans_medium(13.0), color)
+                {
+                    self.project.tracks[track].name = renamed;
+                }
+            } else {
+                painter.text(pos2(name_rect.left() + 6.0, row.center().y), Align2::LEFT_CENTER, &t.name, sans_medium(13.0), color);
+            }
+
+            // Where its audio clips play: click to choose a mixer track.
+            let t = &self.project.tracks[track];
+            let route_rect = Rect::from_min_max(pos2(row.right() - 34.0, row.top() + 8.0), pos2(row.right() - 6.0, row.bottom() - 8.0))
+                .intersect(headers);
+
+            if route_rect.is_positive() {
+                let response = ui.interact(route_rect, ui.scope_id().with(("track-route", track)), Sense::click());
                 let route = t.route;
                 let mut chosen = None;
 
-                if route != gill_engine::MASTER {
-                    painter.text(
-                        pos2(row.right() - 10.0, row.center().y),
-                        Align2::RIGHT_CENTER,
-                        format!("\u{2192}{route}"),
-                        mono(10.0),
-                        accent_bright(),
-                    );
+                if response.hovered() {
+                    painter.rect_filled(route_rect, CornerRadius::same(4), raised());
                 }
 
+                let label = if route == gill_engine::MASTER { "M".to_owned() } else { format!("\u{2192}{route}") };
+                painter.text(
+                    route_rect.center(),
+                    Align2::CENTER_CENTER,
+                    label,
+                    mono(10.0),
+                    if route == gill_engine::MASTER { text_faint() } else { accent_bright() },
+                );
                 super::rack::route_menu(&response, &self.project.mixer, route, |track| chosen = Some(track));
                 response.on_hover_text(format!(
                     "Audio clips here play through: {}\nClick to choose a mixer track",
@@ -592,18 +633,6 @@ impl GillApp {
 
                 if let Some(track_route) = chosen {
                     self.project.tracks[track].route = track_route;
-                    self.song_dirty = true;
-                }
-            }
-
-            let t = &self.project.tracks[track];
-            let visible = light.intersect(headers);
-
-            if visible.is_positive() {
-                let response = ui.interact(visible, ui.scope_id().with(("track-light", track)), Sense::click());
-
-                if response.on_hover_text(if t.muted { "Muted: click to unmute" } else { "Click to mute this track" }).clicked() {
-                    self.project.tracks[track].muted = !self.project.tracks[track].muted;
                     self.song_dirty = true;
                 }
             }

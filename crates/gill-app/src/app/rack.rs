@@ -31,12 +31,22 @@ enum Action {
     Remove(usize),
     ToPlaylist(usize),
     Route(usize, usize),
+    /// Hear only this channel (or, when it's already the only one, all of them again).
+    Solo(usize),
 }
 
 impl GillApp {
     pub(super) fn channel_rack(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(&self.project.pattern().name).font(sans_medium(14.0)).color(text()));
+            // The pattern's name: hover and click to rename.
+            let (name_rect, _) = ui.allocate_exact_size(vec2(170.0, 28.0), Sense::hover());
+            let name = self.project.pattern().name.clone();
+
+            if let Some(renamed) =
+                crate::widgets::inline_name(ui, name_rect, ui.scope_id().with("pattern-name"), &name, sans_medium(14.0), text())
+            {
+                self.project.pattern_mut().name = renamed;
+            }
             ui.add_space(14.0);
 
             // This pattern's length.
@@ -50,9 +60,8 @@ impl GillApp {
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("+ Add samples").on_hover_text("Choose audio files (WAV, AIFF, FLAC, MP3…)").clicked() {
-                    let ctx = ui.ctx().clone();
-                    self.pick_files(None, &ctx);
+                if ui.button("+ VSTs").on_hover_text("Add a VST instrument or effect").clicked() {
+                    self.open_plugin_picker();
                 }
             });
         });
@@ -67,7 +76,7 @@ impl GillApp {
             painter.text(
                 rect.center() + vec2(0.0, 16.0),
                 Align2::CENTER_CENTER,
-                "kicks, snares, hats, 808s… or click + Add samples",
+                "kicks, snares, hats, 808s… from the browser on the left, or from Finder",
                 sans(13.5),
                 text_faint(),
             );
@@ -126,6 +135,16 @@ impl GillApp {
                 self.playlist.brush = Some(crate::project::ClipKind::Audio(sample));
                 self.show_window(super::View::Playlist);
             }
+            Action::Solo(i) => {
+                let muted: Vec<bool> = self.project.channels.iter().map(|c| c.muted).collect();
+
+                for (channel, m) in crate::project::solo_flags(&muted, i).into_iter().enumerate() {
+                    if self.project.channels[channel].muted != m {
+                        self.project.channels[channel].muted = m;
+                        self.send(Command::SetChannelMute { channel, muted: m });
+                    }
+                }
+            }
             Action::Route(i, track) => {
                 self.project.channels[i].route = track;
                 self.send(Command::SetChannelRoute { channel: i, track });
@@ -166,7 +185,18 @@ impl GillApp {
             painter.circle_stroke(light.center(), 5.0, Stroke::new(1.0, text_faint()));
         }
 
-        if response.on_hover_text(if channel.muted { "Muted: click to unmute" } else { "Click to mute" }).clicked() {
+        if response.secondary_clicked() {
+            actions.push(Action::Solo(index));
+        }
+
+        if response
+            .on_hover_text(if channel.muted {
+                "Muted: click to unmute · right-click to solo"
+            } else {
+                "Click to mute · right-click to hear only this one"
+            })
+            .clicked()
+        {
             actions.push(Action::ToggleMute(index));
         }
 

@@ -5,6 +5,8 @@ mod effects;
 mod files;
 mod mixer;
 mod playlist;
+mod plugins;
+mod presets;
 mod rack;
 mod recording;
 mod settings_window;
@@ -62,11 +64,21 @@ struct Windows {
     front: Option<View>,
     /// Bumped by View > Arrange windows: new ids, so every window starts again where it opens first.
     generation: u64,
+    /// Filling the desk (double-click the title bar; again to go back).
+    maximized: [bool; 3],
+    /// Where each window's title bar was last drawn, to catch double-clicks on it.
+    title_bars: [Rect; 3],
 }
 
 impl Windows {
+    /// The window as it floats (its place and size are kept while it's maximised).
+    fn normal_id(&self, view: View) -> egui::Id {
+        egui::Id::unique(("module-window", view as usize, self.generation))
+    }
+
     fn layer(&self, view: View) -> egui::LayerId {
-        egui::LayerId::new(egui::Order::Middle, egui::Id::unique(("module-window", view as usize, self.generation)))
+        let id = self.normal_id(view);
+        egui::LayerId::new(egui::Order::Middle, if self.maximized[view as usize] { id.with("maximized") } else { id })
     }
 }
 
@@ -142,6 +154,9 @@ pub struct GillApp {
     selected_track: usize,
     /// An effect being dragged to another slot: its track and slot.
     fx_drag: Option<(usize, usize)>,
+    /// A mixer track's effects being saved as a preset: the track, and the name so far.
+    preset_naming: Option<(usize, String)>,
+    plugin_picker: plugins::PluginPicker,
     settings: Settings,
     /// The settings as last saved: when they differ, they're saved again.
     saved_settings: String,
@@ -173,7 +188,13 @@ impl GillApp {
             playing: false,
             mode: PlayMode::Pattern(0),
             view: View::Rack,
-            windows: Windows { open: settings.windows_open, front: None, generation: 0 },
+            windows: Windows {
+                open: settings.windows_open,
+                front: None,
+                generation: 0,
+                maximized: [false; 3],
+                title_bars: [Rect::NOTHING; 3],
+            },
             position: 0,
             loaded_tx,
             loaded_rx,
@@ -188,6 +209,8 @@ impl GillApp {
             focus_effect: None,
             selected_track: MASTER,
             fx_drag: None,
+            preset_naming: None,
+            plugin_picker: plugins::PluginPicker::default(),
             saved_settings: serde_json::to_string(&settings).unwrap_or_default(),
             browser: browser::BrowserState::default(),
             files: files::Files::new(&Project::new(), 140.0),
@@ -539,6 +562,8 @@ impl eframe::App for GillApp {
         self.settings_window(&ctx);
         self.keep_recording();
         self.unsaved_dialog(&ctx);
+        self.preset_name_dialog(&ctx);
+        self.plugin_picker_window(&ctx);
         self.file_shortcuts(&ctx);
 
         if let Some(title) = self.title.take() {
@@ -840,6 +865,7 @@ impl GillApp {
     fn module_windows(&mut self, ctx: &egui::Context, desk: Rect) {
         let pressed = ctx.input(|i| i.pointer.any_pressed());
         let pointer = ctx.input(|i| i.pointer.interact_pos());
+        let double_click = ctx.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary));
 
         for view in View::ALL {
             let index = view as usize;
@@ -851,29 +877,64 @@ impl GillApp {
                 continue;
             }
 
+            // A double-click on the title bar fills the desk with the window, or puts it back, as
+            // in FL Studio (instead of egui's minimise: the arrow still does that).
+            let on_title =
+                pointer.is_some_and(|p| self.windows.title_bars[index].contains(p) && ctx.layer_id_at(p) == Some(self.windows.layer(view)));
+            let toggled = double_click && on_title;
+
+            if toggled {
+                self.windows.maximized[index] = !self.windows.maximized[index];
+                self.windows.front = Some(view);
+            }
+
+            let maximized = self.windows.maximized[index];
             let layer = self.windows.layer(view);
             let mut open = true;
-            let window = egui::Window::new(egui::RichText::new(theme::caption(view.title())).font(mono_bold(11.0)).color(text_dim()))
+            let mut window = egui::Window::new(egui::RichText::new(theme::caption(view.title())).font(mono_bold(11.0)).color(text_dim()))
                 .id(layer.id)
                 .open(&mut open)
-                .collapsible(true)
-                .resizable(true)
-                .default_rect(Self::default_rect(view, desk))
-                .min_size(vec2(380.0, 160.0))
-                .constrain_to(desk)
+                .collapsible(!maximized)
+                .resizable(!maximized)
                 .frame(
                     egui::Frame::new()
                         .fill(background())
                         .stroke(Stroke::new(1.0, line_bright()))
-                        .corner_radius(CornerRadius::same(10))
+                        .corner_radius(CornerRadius::same(if maximized { 0 } else { 10 }))
                         .inner_margin(egui::Margin::symmetric(16, 12)),
                 );
 
-            window.show(ctx, |ui| match view {
-                View::Playlist => self.playlist_view(ui),
-                View::Rack => self.channel_rack(ui),
-                View::Mixer => self.mixer_view(ui),
+            window = if maximized {
+                window.fixed_rect(desk)
+            } else {
+                window.default_rect(Self::default_rect(view, desk)).min_size(vec2(380.0, 160.0)).constrain_to(desk)
+            };
+
+            let shown = window.show(ctx, |ui| {
+                let content_top = ui.min_rect().top();
+
+                match view {
+                    View::Playlist => self.playlist_view(ui),
+                    View::Rack => self.channel_rack(ui),
+                    View::Mixer => self.mixer_view(ui),
+                }
+
+                content_top
             });
+
+            if let Some(shown) = shown {
+                let rect = shown.response.rect;
+                let bottom = shown.inner.map_or(rect.top() + 48.0, |top| top - 12.0);
+                self.windows.title_bars[index] = Rect::from_min_max(rect.min, pos2(rect.right(), bottom.max(rect.top() + 20.0)));
+            }
+
+            // egui took that double-click as "minimise" on the floating window: undo it.
+            if toggled {
+                let normal = self.windows.normal_id(view);
+                let mut collapsing = egui::collapsing_header::CollapsingState::load_with_default_open(ctx, normal.with("collapsing"), true);
+                collapsing.set_open(true);
+                collapsing.store(ctx);
+            }
 
             if pressed && pointer.is_some_and(|p| ctx.layer_id_at(p) == Some(layer)) {
                 self.view = view;

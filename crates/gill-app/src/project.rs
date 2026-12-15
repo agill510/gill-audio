@@ -341,6 +341,14 @@ impl Project {
     }
 }
 
+/// Solo by right-click: everything but `index` muted; or, when `index` is already the only one on,
+/// everything on again.
+pub fn solo_flags(muted: &[bool], index: usize) -> Vec<bool> {
+    let only_this = muted.iter().enumerate().all(|(i, &m)| m == (i != index));
+
+    if only_this { vec![false; muted.len()] } else { (0..muted.len()).map(|i| i != index).collect() }
+}
+
 /// Everything the engine needs to play `project` from scratch, after a [`Command::Reset`]: the
 /// channels, the mixer (with new running copies of the effects), the routing and the song. The
 /// convolvers' senders are kept in the project when `keep_senders` (the live engine), so new
@@ -423,6 +431,13 @@ mod tests {
         assert!(song.is_track_muted(2) && !song.is_track_muted(1));
         assert_eq!(project.end(), 32);
         assert_eq!(project.tracks.len(), DEFAULT_TRACKS);
+    }
+
+    #[test]
+    fn right_click_solo_then_unmute_all() {
+        assert_eq!(solo_flags(&[false, false, true], 1), vec![true, false, true]);
+        assert_eq!(solo_flags(&[true, false, true], 1), vec![false, false, false]);
+        assert_eq!(solo_flags(&[true, false, true], 0), vec![false, true, true]);
     }
 
     #[test]

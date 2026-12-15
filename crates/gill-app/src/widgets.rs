@@ -234,3 +234,39 @@ pub fn gain_text(gain: f32) -> String {
     let db = if db.abs() < 0.05 { 0.0 } else { db };
     format!("{}{db:.1} dB", if db > 0.0 { "+" } else { "" }).replace('-', "\u{2212}")
 }
+
+/// A name you can rename where it stands: hovering outlines it, clicking edits it, Enter (or
+/// clicking away) keeps the change. Returns the new name when it changes (never empty).
+pub fn inline_name(ui: &mut egui::Ui, rect: Rect, id: egui::Id, current: &str, font: egui::FontId, color: Color32) -> Option<String> {
+    let editing = ui.memory(|m| m.has_focus(id));
+    let hovered = ui.rect_contains_pointer(rect);
+
+    if editing {
+        ui.painter().rect_filled(rect, CornerRadius::same(4), raised());
+        ui.painter().rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, accent()), StrokeKind::Inside);
+    } else if hovered {
+        ui.painter().rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, line_bright()), StrokeKind::Inside);
+    }
+
+    // While editing, the text lives here, so the name only changes once the edit is done.
+    let mut text = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| current.to_owned());
+    // Centred in the box: the margin takes what the line doesn't.
+    let line = ui.fonts_mut(|f| f.row_height(&font));
+    let margin = vec2(6.0, ((rect.height() - line) * 0.5).max(0.0));
+    let edit = egui::TextEdit::singleline(&mut text).id(id).frame(egui::Frame::NONE).font(font).text_color(color).margin(margin);
+    let response = ui.put(rect, edit);
+    let mut renamed = None;
+
+    if response.has_focus() {
+        ui.data_mut(|d| d.insert_temp(id, text.clone()));
+    } else {
+        ui.data_mut(|d| d.remove::<String>(id));
+
+        if response.lost_focus() && !text.trim().is_empty() && text.trim() != current {
+            renamed = Some(text.trim().to_owned());
+        }
+    }
+
+    response.on_hover_text("Click to rename");
+    renamed
+}

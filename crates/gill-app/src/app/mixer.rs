@@ -12,7 +12,7 @@ use gill_engine::{Command, EFFECT_SLOTS, MASTER};
 use super::GillApp;
 use crate::project::default_track_name;
 use crate::theme::{self, *};
-use crate::widgets::{chip, elide, gain_text, gain_to_db, level_bar, meter_position, mini_slider, pan_text};
+use crate::widgets::{chip, elide, gain_text, gain_to_db, inline_name, level_bar, meter_position, mini_slider, pan_text};
 
 const STRIP_WIDTH: f32 = 62.0;
 const STRIP_GAP: f32 = 4.0;
@@ -48,6 +48,8 @@ pub(super) enum MixerAction {
     Pan(usize, f32),
     Mute(usize),
     Solo(usize),
+    /// Right-click: solo only this insert, or (when it already is) un-solo and unmute everything.
+    SoloOnly(usize),
     Rename(usize, String),
     AddEffect(usize, usize, Kind),
     OpenEffect(usize, usize),
@@ -136,6 +138,24 @@ impl GillApp {
                 let solo = !self.project.mixer[track].solo;
                 self.project.mixer[track].solo = solo;
                 self.send(Command::SetTrackSolo { track, solo });
+            }
+            MixerAction::SoloOnly(track) => {
+                let only = self.project.mixer.iter().enumerate().all(|(i, t)| t.solo == (i == track));
+
+                for i in 0..self.project.mixer.len() {
+                    let (solo, muted) =
+                        if only { (false, false) } else { (i == track, if i == track { false } else { self.project.mixer[i].muted }) };
+
+                    if self.project.mixer[i].solo != solo {
+                        self.project.mixer[i].solo = solo;
+                        self.send(Command::SetTrackSolo { track: i, solo });
+                    }
+
+                    if self.project.mixer[i].muted != muted {
+                        self.project.mixer[i].muted = muted;
+                        self.send(Command::SetTrackMute { track: i, muted });
+                    }
+                }
             }
             MixerAction::Rename(track, name) => {
                 let t = &mut self.project.mixer[track];
@@ -238,7 +258,11 @@ impl GillApp {
             actions.push(MixerAction::Select(index));
         }
 
-        strip_response.on_hover_text(format!("{}\nClick to see its effects, pan, mute and solo", track.name));
+        if strip_response.secondary_clicked() && !master {
+            actions.push(MixerAction::SoloOnly(index));
+        }
+
+        strip_response.on_hover_text(format!("{}\nClick to see its effects · right-click to solo (again to hear all)", track.name));
 
         // Number, and whether it's muted or soloed.
         let number_rect = Rect::from_min_size(strip.min, vec2(strip.width(), NUMBER_HEIGHT));
@@ -389,22 +413,21 @@ impl GillApp {
         let master = index == MASTER;
         let mut y = inner.top();
 
-        // Which track, and its name (right-click to rename).
+        // Which track, the presets, and its name (hover and click to rename).
         let place = if master { "MIXER · MASTER".to_owned() } else { format!("MIXER · INSERT {index}") };
-        painter.text(pos2(inner.left(), y + 7.0), Align2::LEFT_CENTER, place, mono(10.5), text_dim());
-        y += 18.0;
-        let name_rect = Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), 28.0));
-        let response = ui.interact(name_rect, ui.scope_id().with(("panel-name", index)), Sense::click());
-        let full_name = self.project.mixer[index].name.clone();
-        painter.text(pos2(inner.left(), name_rect.center().y), Align2::LEFT_CENTER, elide(&full_name, 26), sans_semibold(18.0), text());
-        response.on_hover_text("Right-click to rename").context_menu(|ui| {
-            let mut name = full_name.clone();
-            ui.label(egui::RichText::new(theme::caption("Name")).font(mono(10.5)).color(text_dim()));
-
-            if ui.add(egui::TextEdit::singleline(&mut name).desired_width(180.0)).changed() {
-                actions.push(MixerAction::Rename(index, name));
-            }
+        painter.text(pos2(inner.left(), y + 9.0), Align2::LEFT_CENTER, place, mono(10.5), text_dim());
+        let presets_row = Rect::from_min_max(pos2(inner.left() + 120.0, y - 4.0), pos2(inner.right(), y + 24.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(presets_row).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
+            self.insert_presets_button(ui, index);
         });
+        y += 24.0;
+        let name_rect = Rect::from_min_size(pos2(inner.left() - 6.0, y), vec2(inner.width() + 6.0, 30.0));
+        let full_name = self.project.mixer[index].name.clone();
+
+        if let Some(name) = inline_name(ui, name_rect, ui.scope_id().with(("panel-name", index)), &full_name, sans_semibold(18.0), text()) {
+            actions.push(MixerAction::Rename(index, name));
+        }
+
         y += 40.0;
 
         // Effect slots, with the switch for all of them.

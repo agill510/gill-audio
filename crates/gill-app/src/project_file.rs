@@ -114,6 +114,39 @@ pub struct EffectFile {
     pub impulse: Option<SampleRef>,
 }
 
+impl EffectFile {
+    pub fn from_effect(effect: &EffectUi, project_dir: &Path) -> Self {
+        Self {
+            kind: effect.kind.name().to_owned(),
+            bypassed: effect.bypassed,
+            params: effect.kind.params().iter().zip(&effect.values).map(|(p, v)| (p.id.to_owned(), *v)).collect(),
+            impulse: effect.custom_ir.as_ref().and_then(|c| c.path.as_ref()).map(|p| SampleRef::new(p, project_dir)),
+        }
+    }
+
+    /// The effect, with its impulse response from `impulse` (by path) if it uses one of your own.
+    /// `None` for an effect this version doesn't know.
+    pub fn to_effect(&self, sample_rate: f64, project_dir: &Path, impulse: impl Fn(&Path) -> Option<Arc<PreparedIr>>) -> Option<EffectUi> {
+        let kind = Kind::ALL.into_iter().find(|k| k.name() == self.kind)?;
+        let mut ui = EffectUi::new(kind, sample_rate);
+        ui.bypassed = self.bypassed;
+
+        for (id, value) in &self.params {
+            ui.set_by_id(id, *value);
+        }
+
+        if let Some(reference) = &self.impulse {
+            let path = reference.resolve(project_dir);
+
+            if let Some(ir) = impulse(&path) {
+                ui.custom_ir = Some(CustomIr { name: ir.name.clone(), path: Some(path), ir });
+            }
+        }
+
+        Some(ui)
+    }
+}
+
 /// The samples and impulse responses a project needs, loaded (by the path they were found at).
 #[derive(Default)]
 pub struct Loaded {
@@ -185,18 +218,7 @@ impl ProjectFile {
                     muted: t.muted,
                     solo: t.solo,
                     effects_on: t.effects_on,
-                    effects: t
-                        .effects
-                        .iter()
-                        .map(|e| {
-                            e.as_ref().map(|e| EffectFile {
-                                kind: e.kind.name().to_owned(),
-                                bypassed: e.bypassed,
-                                params: e.kind.params().iter().zip(&e.values).map(|(p, v)| (p.id.to_owned(), *v)).collect(),
-                                impulse: e.custom_ir.as_ref().and_then(|c| c.path.as_ref()).map(|p| SampleRef::new(p, project_dir)),
-                            })
-                        })
-                        .collect(),
+                    effects: t.effects.iter().map(|e| e.as_ref().map(|e| EffectFile::from_effect(e, project_dir))).collect(),
                 })
                 .collect(),
             sends: (0..MIXER_TRACKS).map(|t| project.routing.sends(t).to_vec()).collect(),
@@ -310,25 +332,8 @@ impl ProjectFile {
             track.effects_on = file.effects_on;
 
             for (slot, effect) in file.effects.iter().take(EFFECT_SLOTS).enumerate() {
-                track.effects[slot] = effect.as_ref().and_then(|e| {
-                    let kind = Kind::ALL.into_iter().find(|k| k.name() == e.kind)?;
-                    let mut ui = EffectUi::new(kind, sample_rate);
-                    ui.bypassed = e.bypassed;
-
-                    for (id, value) in &e.params {
-                        ui.set_by_id(id, *value);
-                    }
-
-                    if let Some(impulse) = &e.impulse {
-                        let path = impulse.resolve(project_dir);
-
-                        if let Some(ir) = loaded.impulses.get(&path) {
-                            ui.custom_ir = Some(CustomIr { name: ir.name.clone(), path: Some(path), ir: ir.clone() });
-                        }
-                    }
-
-                    Some(ui)
-                });
+                track.effects[slot] =
+                    effect.as_ref().and_then(|e| e.to_effect(sample_rate, project_dir, |path| loaded.impulses.get(path).cloned()));
             }
         }
 
