@@ -9,7 +9,7 @@ use std::cell::RefCell;
 
 use gill_engine::engine::{self, Command, MAX_STEPS, PlayMode, STEPS_PER_BAR};
 use gill_engine::gill_dsp::{Effect, ParamInfo, Unit};
-use gill_engine::{Clip, ClipSource, EffectBox, Engine, EngineHandle, MASTER, Pattern, SampleData, Song};
+use gill_engine::{Clip, ClipSource, EffectBox, Engine, EngineHandle, MASTER, Pattern, Routing, SampleData, Song};
 
 // Counts allocations and frees made on a thread while it is being watched.
 struct CountingAllocator;
@@ -646,5 +646,50 @@ fn the_mixer_never_allocates_or_frees_on_the_audio_thread() {
 
     assert_eq!(events, 0, "the audio thread allocated or freed memory");
     assert!(buffer.iter().all(|v| v.is_finite()));
+    handle.collect_garbage();
+}
+
+#[test]
+fn inserts_play_into_other_inserts_with_or_without_the_master() {
+    let (mut handle, mut engine) = one_hit(1);
+    let first_frame = |handle: &mut EngineHandle, engine: &mut Engine| {
+        handle.send(Command::Stop);
+        handle.send(Command::Play);
+        render(engine, 1000, 256)[0]
+    };
+
+    // Insert 1 only into insert 5 (a bus at half volume), which plays into the master.
+    let bus_only = Routing::default().with_send(1, 5, true).unwrap().with_send(1, MASTER, false).unwrap();
+    handle.send(Command::SetRouting(Arc::new(bus_only.clone())));
+    handle.send(Command::SetTrackGain { track: 5, gain: 0.5 });
+    assert!((first_frame(&mut handle, &mut engine) - 0.5).abs() < 1e-6, "through the bus alone");
+
+    // And into the master as well.
+    handle.send(Command::SetRouting(Arc::new(bus_only.with_send(1, MASTER, true).unwrap())));
+    assert!((first_frame(&mut handle, &mut engine) - 1.5).abs() < 1e-6, "through the bus and straight to the master");
+
+    // Soloing insert 1 keeps the bus it plays into.
+    handle.send(Command::SetTrackSolo { track: 1, solo: true });
+    assert!((first_frame(&mut handle, &mut engine) - 1.5).abs() < 1e-6, "the soloed insert's bus stays on");
+    handle.send(Command::SetTrackSolo { track: 1, solo: false });
+
+    // An insert playing nowhere is silent.
+    let nowhere = Routing::default().with_send(1, MASTER, false).unwrap();
+    handle.send(Command::SetRouting(Arc::new(nowhere)));
+    assert_eq!(first_frame(&mut handle, &mut engine), 0.0);
+    handle.collect_garbage();
+}
+
+#[test]
+fn a_tracks_effects_switch_off_together() {
+    let (mut handle, mut engine) = one_hit(1);
+    handle.send(Command::SetEffect { track: 1, slot: 0, effect: TestEffect::boxed(2.0, 0) });
+    handle.send(Command::SetEffect { track: 1, slot: 3, effect: TestEffect::boxed(2.0, 0) });
+    handle.send(Command::Play);
+    assert!((render(&mut engine, 100, 64)[0] - 4.0).abs() < 1e-6);
+    handle.send(Command::SetTrackEffectsOn { track: 1, on: false });
+    handle.send(Command::Stop);
+    handle.send(Command::Play);
+    assert!((render(&mut engine, 100, 64)[0] - 1.0).abs() < 1e-6, "all the track's effects are off");
     handle.collect_garbage();
 }

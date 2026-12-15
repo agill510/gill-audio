@@ -90,9 +90,9 @@ Like FL Studio: make patterns in the channel rack, arrange them on the playlist.
 | **Song position** | Click or drag on the playlist's ruler to set where the song plays from. |
 | **Tracks** | 20 to start, **+ Track** for more (up to 125). The light mutes a track. |
 | **PAT / SONG** | Play the chosen pattern on repeat, or the whole playlist. |
-| **Mixer** | **MIXER** (or F9). Each new channel gets an insert of its own, named after it; every insert plays into the master. Strips: eight effect slots, pan, fader (double-click for 0 dB), meter, **M**ute and **S**olo. Right-click a strip's name to rename it. |
-| **Routing** | The small box after a channel's pan shows its insert (M is the master): click to choose another. Click a playlist track's name to choose where its audio clips play. |
-| **Effects** | Click an empty slot to add one; click an effect to open its window. The light bypasses it. Right-click to move it up or down, replace or remove it. Escape closes the window in front. |
+| **Mixer** | **MIXER** (or F9). Each new channel gets an insert of its own, named after it. The strips have just the volume fader (double-click for 0 dB) and a meter; click a strip to show its effect slots, pan, mute and solo in the panel on the right. Right-click the name there to rename the track. |
+| **Routing** | The small box after a channel's pan shows its insert (M is the master): click to choose another. Click a playlist track's name to choose where its audio clips play. In the mixer, pick a track and click the arrow under any other strip to send it there too, or to stop: into the master, other inserts (a bus), or both. Soloing a track keeps the buses it plays into. |
+| **Effects** | In the panel: click an empty slot to add one, click an effect to open its window. The light bypasses one effect; **FX ON/OFF** switches all the track's effects at once. Right-click an effect to move it up or down, replace or remove it. Escape closes the window in front. |
 | **Keys** | Space: play/stop. L: pattern/song. F5: playlist. F6: channel rack. F9: mixer. |
 | **BPM** | Drag up or down; double-click to type a tempo, or to reset it to 140. |
 | **Click** | The metronome. |

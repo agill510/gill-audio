@@ -12,7 +12,7 @@ use std::time::Instant;
 use gill_dsp::Effect;
 
 use crate::fader::Fader;
-use crate::mixer::{EFFECT_SLOTS, EffectBox, MASTER, METERS_PER_EFFECT, MIXER_TRACKS, MixerTrack};
+use crate::mixer::{EFFECT_SLOTS, EffectBox, MASTER, METERS_PER_EFFECT, MIXER_TRACKS, MixerTrack, Routing};
 use crate::sample::SampleData;
 use crate::song::{ClipSource, Song};
 
@@ -55,6 +55,7 @@ pub enum Garbage {
     Sample(Arc<SampleData>),
     Song(Arc<Song>),
     Effect(Box<dyn Effect>),
+    Routing(Arc<Routing>),
 }
 
 #[derive(Debug)]
@@ -134,6 +135,13 @@ pub enum Command {
         slot: usize,
         bypassed: bool,
     },
+    /// Switches all of a mixer track's effects on or off at once.
+    SetTrackEffectsOn {
+        track: usize,
+        on: bool,
+    },
+    /// Where every mixer track plays to.
+    SetRouting(Arc<Routing>),
     /// Swaps two slots of a mixer track (to reorder its effects).
     SwapEffects {
         track: usize,
@@ -286,6 +294,7 @@ pub struct Engine {
 
     channels: Vec<Channel>,
     mixer: Vec<MixerTrack>,
+    routing: Arc<Routing>,
     voices: Vec<Voice>,
     voices_started: u64,
     fade_step: f32,
@@ -327,6 +336,7 @@ pub fn new(sample_rate: u32) -> (EngineHandle, Engine) {
         trigger_pending: false,
         channels: vec![Channel::default(); MAX_CHANNELS],
         mixer: (0..MIXER_TRACKS).map(|_| MixerTrack::new(MAX_CHUNK)).collect(),
+        routing: Arc::new(Routing::default()),
         voices: (0..MAX_VOICES).map(|_| Voice::default()).collect(),
         voices_started: 0,
         fade_step: (1.0 / (FADE_SECONDS * rate).max(1.0)) as f32,
@@ -553,6 +563,16 @@ impl Engine {
                         *place = bypassed;
                     }
                 }
+                Command::SetTrackEffectsOn { track, on } => {
+                    if let Some(t) = self.mixer.get_mut(track) {
+                        t.effects_on = on;
+                    }
+                }
+                Command::SetRouting(routing) => {
+                    let old = std::mem::replace(&mut self.routing, routing);
+                    retire_any(&mut self.garbage, Garbage::Routing(old));
+                    self.update_mutes();
+                }
                 Command::SwapEffects { track, a, b } => {
                     if let Some(t) = self.mixer.get_mut(track)
                         && a < EFFECT_SLOTS
@@ -568,10 +588,12 @@ impl Engine {
 
     /// Mute and solo decide which tracks are silent: while any insert is soloed, the others are.
     fn update_mutes(&mut self) {
-        let any_solo = self.mixer.iter().any(|t| t.solo);
+        let solo: [bool; MIXER_TRACKS] = std::array::from_fn(|t| self.mixer[t].solo);
+        let any_solo = solo.iter().any(|&s| s);
+        let audible = self.routing.audible(&solo);
 
         for (i, track) in self.mixer.iter_mut().enumerate() {
-            track.fader.muted = track.muted || (any_solo && i != MASTER && !track.solo);
+            track.fader.muted = track.muted || (any_solo && !audible[i]);
         }
     }
 
@@ -756,7 +778,7 @@ impl Engine {
     }
 
     fn render(&mut self, output: &mut [f32], channels: usize, frames: usize) {
-        let Engine { voices, channels: rack, mixer, song, garbage, shared, fade_step, ramp_frames, sample_rate, .. } = self;
+        let Engine { voices, channels: rack, mixer, routing, song, garbage, shared, fade_step, ramp_frames, sample_rate, .. } = self;
 
         for track in mixer.iter_mut() {
             track.has_input = false;
@@ -843,25 +865,35 @@ impl Engine {
             rack[voice.channel].was_sounding = true;
         }
 
-        // The inserts, each through its effects and fader into the master.
-        let (master, inserts) = mixer.split_at_mut(1);
-        let master = &mut master[0];
+        // The inserts, each through its effects and fader into the tracks it plays to, in an
+        // order where every track has all its input before it runs.
+        for &index in routing.order() {
+            let playing =
+                mixer[index].process(frames, *sample_rate, *ramp_frames, |slot, effect| publish_meters(shared, index, slot, effect));
 
-        for (k, track) in inserts.iter_mut().enumerate() {
-            let index = k + 1;
-            let playing = track.process(frames, *sample_rate, *ramp_frames, |slot, effect| publish_meters(shared, index, slot, effect));
+            if !playing {
+                continue;
+            }
 
-            if playing {
-                let [l, r] = &track.buffer;
+            {
+                let [l, r] = &mixer[index].buffer;
                 store_peaks(&shared.track_peak[index], &l[..frames], &r[..frames]);
-                let (ml, mr) = master.input(frames);
+            }
 
-                for i in 0..frames {
-                    ml[i] += l[i];
-                    mr[i] += r[i];
+            for &destination in routing.sends(index) {
+                if let Ok([source, target]) = mixer.get_disjoint_mut([index, destination]) {
+                    let [l, r] = &source.buffer;
+                    let (tl, tr) = target.input(frames);
+
+                    for i in 0..frames {
+                        tl[i] += l[i];
+                        tr[i] += r[i];
+                    }
                 }
             }
         }
+
+        let master = &mut mixer[MASTER];
 
         // The master, then the metronome (it doesn't go through the master's effects).
         let playing = master.process(frames, *sample_rate, *ramp_frames, |slot, effect| publish_meters(shared, MASTER, slot, effect));

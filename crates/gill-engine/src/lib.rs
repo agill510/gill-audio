@@ -8,6 +8,6 @@ pub mod song;
 
 pub use engine::{Command, Engine, EngineHandle, Garbage, PlayMode, Shared};
 pub use gill_dsp;
-pub use mixer::{EFFECT_SLOTS, EffectBox, MASTER, MIXER_TRACKS};
+pub use mixer::{EFFECT_SLOTS, EffectBox, MASTER, MIXER_TRACKS, Routing};
 pub use sample::{LoadError, SampleData, load_sample};
 pub use song::{Clip, ClipSource, Pattern, Song};

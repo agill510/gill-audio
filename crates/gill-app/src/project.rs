@@ -8,7 +8,7 @@ use gill_engine::gill_dsp::convolver::{Convolver, IrSender};
 use gill_engine::gill_dsp::eq::Eq as EqEffect;
 use gill_engine::gill_dsp::{Effect, Kind};
 use gill_engine::song::{DEFAULT_TRACKS, MAX_TRACKS};
-use gill_engine::{Clip, ClipSource, EFFECT_SLOTS, EffectBox, MASTER, MIXER_TRACKS, Pattern, SampleData, Song};
+use gill_engine::{Clip, ClipSource, EFFECT_SLOTS, EffectBox, MASTER, MIXER_TRACKS, Pattern, Routing, SampleData, Song};
 
 pub const DEFAULT_GAIN: f32 = 0.8;
 
@@ -128,6 +128,8 @@ pub struct MixerTrackUi {
     pub pan: f32,
     pub muted: bool,
     pub solo: bool,
+    /// The switch for all its effects at once.
+    pub effects_on: bool,
     pub effects: [Option<EffectUi>; EFFECT_SLOTS],
     /// What the meter shows per side, falling back slowly.
     pub level: [f32; 2],
@@ -142,6 +144,7 @@ impl MixerTrackUi {
             pan: 0.0,
             muted: false,
             solo: false,
+            effects_on: true,
             effects: Default::default(),
             level: [0.0; 2],
         }
@@ -158,6 +161,8 @@ pub struct Project {
     pub clips: Vec<ClipUi>,
     pub tracks: Vec<TrackUi>,
     pub mixer: Vec<MixerTrackUi>,
+    /// Where each mixer track plays to.
+    pub routing: Routing,
     /// The pattern the channel rack shows and edits.
     pub current_pattern: usize,
 }
@@ -176,6 +181,7 @@ impl Project {
             clips: Vec::new(),
             tracks: Vec::new(),
             mixer: (0..MIXER_TRACKS).map(MixerTrackUi::new).collect(),
+            routing: Routing::default(),
             current_pattern: 0,
         };
         project.add_pattern();

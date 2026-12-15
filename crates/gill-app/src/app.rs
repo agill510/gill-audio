@@ -82,6 +82,8 @@ pub struct GillApp {
     open_effects: Vec<(usize, usize)>,
     /// An effect window to bring to the front.
     focus_effect: Option<(usize, usize)>,
+    /// The mixer track whose effects, pan, mute and solo the mixer's panel shows.
+    selected_track: usize,
 }
 
 impl GillApp {
@@ -108,6 +110,7 @@ impl GillApp {
             overviews: HashMap::new(),
             open_effects: Vec::new(),
             focus_effect: None,
+            selected_track: MASTER,
         };
 
         app.send(Command::SetTempo(app.tempo));
@@ -610,7 +613,7 @@ impl GillApp {
             View::Playlist => {
                 "Click to paint · drag to move · drag the end to resize · right-click to delete · drop audio files to add clips"
             }
-            View::Mixer => "Click an empty slot to add an effect · click an effect to open it · right-click for more",
+            View::Mixer => "Pick a track · click its empty slots to add effects · the arrows choose where it plays · Esc closes an effect",
         };
         let text = if self.loading > 0 {
             format!("Loading {} sample{}…", self.loading, if self.loading == 1 { "" } else { "s" })
