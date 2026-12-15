@@ -156,6 +156,11 @@ impl Effect for Delay {
         self.values.get(index).copied().unwrap_or(0.0)
     }
 
+    /// Meter 0: the delay time in use, in ms (the note's length at the tempo when synced).
+    fn meter(&self, index: usize) -> f32 {
+        if index == 0 { self.time_ms() as f32 } else { 0.0 }
+    }
+
     fn set_tempo(&mut self, bpm: f64) {
         let bpm = bpm.clamp(20.0, 999.0);
 

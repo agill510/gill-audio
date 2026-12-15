@@ -306,6 +306,10 @@ impl Effect for Eq {
         self.values.get(index).copied().unwrap_or(0.0)
     }
 
+    fn response_db(&self, freq: f64) -> Option<f64> {
+        Some(Eq::response_db(self, freq))
+    }
+
     fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
         let gliding = self.gliding();
 

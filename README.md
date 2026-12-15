@@ -27,6 +27,24 @@ versions (VST3 and AU, for FL Studio, Ableton, Logic and Reason).
 Every effect: settings glide so moving a knob never clicks, the result doesn't depend on the
 host's buffer size, and processing never allocates memory (tested under random automation).
 
+### The plugin versions
+
+`plugins/` builds all eight as VST3 and AU plugins (C++ and JUCE around the same Rust effects,
+through `crates/gill-dsp-ffi`), in AG-Tune's style: presets you can save and rename, knobs with
+the effect's own value text, and a display for each (the EQ's curve with draggable bands, the
+compressor's curve and meters, the delay's repeats, the reverb's decay...).
+
+On a Mac (needs Xcode's command-line tools, CMake and Rust with both Mac targets:
+`rustup target add aarch64-apple-darwin x86_64-apple-darwin`):
+
+```sh
+cmake -S plugins -B plugins/build -DCMAKE_BUILD_TYPE=Release
+cmake --build plugins/build --config Release --parallel
+```
+
+The plugins install into `~/Library/Audio/Plug-Ins/VST3` and `Components`; rescan in your DAW.
+`plugins/build/AGTool_artefacts/Release/AGTool --snapshot <folder>` saves a picture of every window.
+
 ## Run it on a Mac
 
 One-time setup:

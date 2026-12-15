@@ -108,8 +108,10 @@ impl ParamInfo {
             Unit::None => format!("{v:.2}"),
             Unit::Hz if v >= 1000.0 => format!("{} kHz", trim(v / 1000.0, if v >= 10_000.0 { 1 } else { 2 })),
             Unit::Hz => format!("{} Hz", trim(v, if v >= 100.0 { 0 } else { 1 })),
+            // A plus sign only where the setting can also be negative (gains, not a knee width).
             Unit::Db => {
-                format!("{}{:.1} dB", if v > 0.049 { "+" } else { "" }, if v.abs() < 0.05 { 0.0 } else { v }).replace('-', "\u{2212}")
+                let plus = if v > 0.049 && self.min < 0.0 { "+" } else { "" };
+                format!("{plus}{:.1} dB", if v.abs() < 0.05 { 0.0 } else { v }).replace('-', "\u{2212}")
             }
             Unit::Ms if v >= 1000.0 => format!("{} s", trim(v / 1000.0, 2)),
             Unit::Ms => format!("{} ms", trim(v, if v >= 100.0 { 0 } else { 1 })),
@@ -166,6 +168,8 @@ mod tests {
         assert_eq!(db.format(-6.0), "\u{2212}6.0 dB");
         assert_eq!(db.format(0.01), "0.0 dB");
         assert_eq!(db.format(3.0), "+3.0 dB");
+        let knee = ParamInfo::new("k", "Knee", 0.0, 24.0, 6.0, Unit::Db);
+        assert_eq!(knee.format(8.0), "8.0 dB", "no plus sign where nothing can be negative");
         let ratio = ParamInfo::new("r", "Ratio", 1.0, 20.0, 4.0, Unit::Ratio);
         assert_eq!(ratio.format(4.0), "4:1");
         assert_eq!(ratio.format(20.0), "\u{221e}:1");

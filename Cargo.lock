@@ -1381,6 +1381,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gill-dsp-ffi"
+version = "0.1.0"
+dependencies = [
+ "gill-dsp",
+]
+
+[[package]]
 name = "gill-engine"
 version = "0.1.0"
 dependencies = [

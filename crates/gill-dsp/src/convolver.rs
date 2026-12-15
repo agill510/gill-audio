@@ -91,6 +91,12 @@ impl PreparedIr {
 
 /// The three built-in spaces, made from shaped noise. Same result every time.
 pub fn builtin_ir(index: usize, sample_rate: f64) -> PreparedIr {
+    let (name, left, right) = builtin_ir_samples(index, sample_rate);
+    PreparedIr::new(name, &left, &right, sample_rate)
+}
+
+/// The built-in space's raw impulse response (name, left, right), e.g. to draw it.
+pub fn builtin_ir_samples(index: usize, sample_rate: f64) -> (&'static str, Vec<f32>, Vec<f32>) {
     // (name, length, decay time, brightness: low-pass in Hz, early reflections)
     let (name, seconds, rt60, brightness, early) = match index {
         0 => ("Room", 0.9, 0.55, 7000.0, true),
@@ -101,7 +107,7 @@ pub fn builtin_ir(index: usize, sample_rate: f64) -> PreparedIr {
     let mut sides = [vec![0.0f32; frames], vec![0.0f32; frames]];
 
     for (side, samples) in sides.iter_mut().enumerate() {
-        let mut state = 0x9e37_79b9u32 ^ (side as u32 * 0x85eb_ca6b) ^ (index as u32 * 0xc2b2_ae35);
+        let mut state = 0x9e37_79b9u32 ^ (side as u32).wrapping_mul(0x85eb_ca6b) ^ (index as u32).wrapping_mul(0xc2b2_ae35);
         let mut noise = || {
             state ^= state << 13;
             state ^= state >> 17;
@@ -133,7 +139,8 @@ pub fn builtin_ir(index: usize, sample_rate: f64) -> PreparedIr {
         }
     }
 
-    PreparedIr::new(name, &sides[0], &sides[1], sample_rate)
+    let [left, right] = sides;
+    (name, left, right)
 }
 
 /// Hands impulse responses to a running convolver. Use it from one thread (the UI's).

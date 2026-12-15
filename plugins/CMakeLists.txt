@@ -1,0 +1,175 @@
+cmake_minimum_required(VERSION 3.22)
+
+# The AG effect plugins: AG-EQ, AG-Compressor, AG-Limiter, AG-Saturator, AG-Delay, AG-PolyChorus,
+# AG-Reverb and AG-Convolver. Each is the same C++ shell around one of the Rust effects in
+# crates/gill-dsp, so the plugins sound exactly like Gill Audio's built-in effects.
+
+set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version")
+
+if(APPLE AND NOT CMAKE_OSX_ARCHITECTURES)
+    # One plugin for Apple Silicon and Intel Macs.
+    set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "Target architectures" FORCE)
+endif()
+
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+project(AGPlugins VERSION 0.1.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# JUCE: a local checkout if given, otherwise the pinned release (same as AG-Tune).
+set(AG_JUCE_DIR "" CACHE PATH "Local JUCE checkout")
+
+if(AG_JUCE_DIR)
+    add_subdirectory("${AG_JUCE_DIR}" JUCE)
+else()
+    include(FetchContent)
+    FetchContent_Declare(JUCE GIT_REPOSITORY https://github.com/juce-framework/JUCE.git GIT_TAG 9.0.4 GIT_SHALLOW TRUE)
+    FetchContent_MakeAvailable(JUCE)
+endif()
+
+# --- The Rust effects, as a static library ---------------------------------------------------
+
+set(REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/..")
+set(CARGO_TARGET_DIR "${CMAKE_BINARY_DIR}/cargo")
+find_program(CARGO cargo HINTS "$ENV{HOME}/.cargo/bin" REQUIRED)
+file(GLOB_RECURSE RUST_SOURCES CONFIGURE_DEPENDS
+    "${REPO_ROOT}/crates/gill-dsp/src/*.rs"
+    "${REPO_ROOT}/crates/gill-dsp-ffi/src/*.rs")
+list(APPEND RUST_SOURCES "${REPO_ROOT}/Cargo.lock" "${REPO_ROOT}/crates/gill-dsp/Cargo.toml" "${REPO_ROOT}/crates/gill-dsp-ffi/Cargo.toml")
+
+if(APPLE AND CMAKE_OSX_ARCHITECTURES MATCHES ";")
+    # Both Mac architectures, joined into one library.
+    set(GILL_DSP_LIBRARY "${CMAKE_BINARY_DIR}/libgill_dsp_ffi.a")
+    add_custom_command(
+        OUTPUT "${GILL_DSP_LIBRARY}"
+        COMMAND "${CARGO}" build --release -p gill-dsp-ffi --target aarch64-apple-darwin --target-dir "${CARGO_TARGET_DIR}"
+        COMMAND "${CARGO}" build --release -p gill-dsp-ffi --target x86_64-apple-darwin --target-dir "${CARGO_TARGET_DIR}"
+        COMMAND lipo -create -output "${GILL_DSP_LIBRARY}"
+            "${CARGO_TARGET_DIR}/aarch64-apple-darwin/release/libgill_dsp_ffi.a"
+            "${CARGO_TARGET_DIR}/x86_64-apple-darwin/release/libgill_dsp_ffi.a"
+        DEPENDS ${RUST_SOURCES}
+        WORKING_DIRECTORY "${REPO_ROOT}"
+        USES_TERMINAL VERBATIM)
+else()
+    if(WIN32)
+        set(GILL_DSP_LIBRARY "${CARGO_TARGET_DIR}/release/gill_dsp_ffi.lib")
+    else()
+        set(GILL_DSP_LIBRARY "${CARGO_TARGET_DIR}/release/libgill_dsp_ffi.a")
+    endif()
+
+    add_custom_command(
+        OUTPUT "${GILL_DSP_LIBRARY}"
+        COMMAND "${CARGO}" build --release -p gill-dsp-ffi --target-dir "${CARGO_TARGET_DIR}"
+        DEPENDS ${RUST_SOURCES}
+        WORKING_DIRECTORY "${REPO_ROOT}"
+        USES_TERMINAL VERBATIM)
+endif()
+
+add_custom_target(gill_dsp_build DEPENDS "${GILL_DSP_LIBRARY}")
+add_library(gill_dsp STATIC IMPORTED GLOBAL)
+set_target_properties(gill_dsp PROPERTIES
+    IMPORTED_LOCATION "${GILL_DSP_LIBRARY}"
+    INTERFACE_INCLUDE_DIRECTORIES "${REPO_ROOT}/crates/gill-dsp-ffi/include")
+add_dependencies(gill_dsp gill_dsp_build)
+
+# What Rust's standard library needs from the system.
+if(WIN32)
+    set_property(TARGET gill_dsp APPEND PROPERTY INTERFACE_LINK_LIBRARIES ws2_32 userenv ntdll bcrypt)
+elseif(NOT APPLE)
+    set_property(TARGET gill_dsp APPEND PROPERTY INTERFACE_LINK_LIBRARIES pthread dl m)
+endif()
+
+# --- Shared code -----------------------------------------------------------------------------
+
+juce_add_binary_data(AGFonts
+    HEADER_NAME AGFonts.h
+    NAMESPACE AGFonts
+    SOURCES
+        fonts/IBMPlexSans-Light.ttf
+        fonts/IBMPlexSans-Regular.ttf
+        fonts/IBMPlexSans-Medium.ttf
+        fonts/IBMPlexSans-SemiBold.ttf
+        fonts/IBMPlexMono-Regular.ttf
+        fonts/IBMPlexMono-Medium.ttf)
+set_target_properties(AGFonts PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+set(AG_COMMON_SOURCES
+    common/AGLookAndFeel.cpp
+    common/EffectProcessor.cpp
+    common/EffectView.cpp
+    common/PresetBar.cpp
+    common/PresetManager.cpp
+    common/Presets.cpp
+    effects/Views.cpp
+    effects/DynamicsViews.cpp
+    effects/SpaceViews.cpp)
+
+set(AG_DEFINITIONS
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0
+    JUCE_VST3_CAN_REPLACE_VST2=0
+    AG_PLUGINS_VERSION="${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}")
+
+if(APPLE)
+    set(AG_FORMATS VST3 AU)
+else()
+    set(AG_FORMATS VST3)
+endif()
+
+option(AG_COPY_PLUGINS "Install each plugin into the user's plugin folder after building" ${APPLE})
+
+# name, four-letter plugin code, effect index (GILL_* in gill_dsp.h)
+set(AG_EFFECTS
+    "EQ,AgEq,0" "Compressor,AgCm,1" "Limiter,AgLm,2" "Saturator,AgSt,3"
+    "Delay,AgDl,4" "PolyChorus,AgCh,5" "Reverb,AgRv,6" "Convolver,AgCv,7")
+
+foreach(effect IN LISTS AG_EFFECTS)
+    string(REPLACE "," ";" effect "${effect}")
+    list(GET effect 0 name)
+    list(GET effect 1 code)
+    list(GET effect 2 kind)
+    string(TOLOWER "${name}" lower)
+    set(target "AG_${name}")
+
+    juce_add_plugin(${target}
+        COMPANY_NAME "AG"
+        BUNDLE_ID "com.ag.${lower}"
+        PLUGIN_MANUFACTURER_CODE AgAu
+        PLUGIN_CODE ${code}
+        FORMATS ${AG_FORMATS}
+        PRODUCT_NAME "AG-${name}"
+        DESCRIPTION "AG-${name}"
+        IS_SYNTH FALSE
+        NEEDS_MIDI_INPUT FALSE
+        NEEDS_MIDI_OUTPUT FALSE
+        IS_MIDI_EFFECT FALSE
+        EDITOR_WANTS_KEYBOARD_FOCUS FALSE
+        VST3_CATEGORIES Fx
+        AU_MAIN_TYPE kAudioUnitType_Effect
+        COPY_PLUGIN_AFTER_BUILD ${AG_COPY_PLUGINS}
+        NEEDS_WEB_BROWSER FALSE
+        NEEDS_CURL FALSE)
+
+    target_sources(${target} PRIVATE ${AG_COMMON_SOURCES} plugin/PluginMain.cpp)
+    target_include_directories(${target} PRIVATE common)
+    target_compile_definitions(${target} PUBLIC ${AG_DEFINITIONS} AG_KIND=${kind})
+    target_link_libraries(${target}
+        PRIVATE AGFonts gill_dsp juce::juce_audio_utils
+        PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_lto_flags juce::juce_recommended_warning_flags)
+endforeach()
+
+# --- Tools: screenshots of every window, and loading a built plugin in a host ----------------
+
+option(AG_BUILD_TOOLS "Build the snapshot and host-check tool" ON)
+
+if(AG_BUILD_TOOLS)
+    juce_add_console_app(AGTool PRODUCT_NAME "AGTool")
+    target_sources(AGTool PRIVATE ${AG_COMMON_SOURCES} tools/Tool.cpp)
+    target_include_directories(AGTool PRIVATE common)
+    target_compile_definitions(AGTool PRIVATE ${AG_DEFINITIONS} JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=1 JUCE_MODAL_LOOPS_PERMITTED=1)
+    target_link_libraries(AGTool
+        PRIVATE AGFonts gill_dsp juce::juce_audio_utils
+        PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+endif()

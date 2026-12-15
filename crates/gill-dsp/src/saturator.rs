@@ -178,8 +178,9 @@ impl Saturator {
         self.high_tilt.coefficients = Coefficients::design(Shape::HighShelf, self.sample_rate, TILT_PIVOT, 0.5, tone / 2.0);
     }
 
+    /// The curve each type bends the signal through (input and output in full-scale units).
     #[inline]
-    fn shape(kind: usize, x: f32) -> f32 {
+    pub fn shape(kind: usize, x: f32) -> f32 {
         match kind {
             0 => x.tanh(),
             1 => (x + TUBE_BIAS).tanh() - TUBE_BIAS.tanh(),

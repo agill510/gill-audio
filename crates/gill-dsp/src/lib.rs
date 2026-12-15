@@ -52,6 +52,11 @@ pub trait Effect: Send {
         0.0
     }
 
+    /// Gain at `freq` with the current settings, in dB, for effects that draw a response curve.
+    fn response_db(&self, _freq: f64) -> Option<f64> {
+        None
+    }
+
     /// Sets every parameter to its default.
     fn set_defaults(&mut self) {
         for (i, p) in self.params().iter().enumerate() {
