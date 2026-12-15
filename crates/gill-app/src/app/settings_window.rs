@@ -206,6 +206,7 @@ impl GillApp {
             self.send(Command::SetTempo(self.tempo));
             self.send(Command::SetMetronome(self.metronome));
             self.send(Command::SetMode(self.mode));
+            self.send(Command::SetRange(self.playlist.selection));
             self.send(Command::SetPosition(self.position));
         } else {
             // Through the project's own loading, at the new rate (unsaved changes are kept).

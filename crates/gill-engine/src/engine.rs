@@ -95,6 +95,9 @@ pub enum Command {
     Preview {
         channel: usize,
     },
+    /// A stretch of the song to play (in steps, start to end) instead of all of it: song playback
+    /// starts at its start and loops at its end (or stops there, without looping). `None`: the whole song.
+    SetRange(Option<(u64, u64)>),
     /// Whether playback loops at the end of the song (or pattern). Off for exporting: at the end the
     /// transport stops, and what's still sounding rings out.
     SetLooping(bool),
@@ -307,6 +310,7 @@ pub struct Engine {
     playing: bool,
     metronome: bool,
     looping: bool,
+    range: Option<(u64, u64)>,
     song: Arc<Song>,
     mode: PlayMode,
     /// Where song playback starts, and returns to on Stop.
@@ -358,6 +362,7 @@ pub fn new(sample_rate: u32) -> (EngineHandle, Engine) {
         playing: false,
         metronome: false,
         looping: true,
+        range: None,
         song: Arc::new(Song { patterns: vec![crate::song::Pattern::new(STEPS_PER_BAR)], ..Song::default() }),
         mode: PlayMode::Pattern(0),
         start_position: 0,
@@ -476,6 +481,16 @@ impl Engine {
             match command {
                 Command::Reset => self.reset(),
                 Command::SetLooping(on) => self.looping = on,
+                Command::SetRange(range) => {
+                    self.range = range.filter(|(start, end)| end > start);
+
+                    // Playing outside the new range: go to its start.
+                    if let (Some((start, end)), PlayMode::Song) = (self.range, self.mode)
+                        && (self.step < start || self.step >= end)
+                    {
+                        self.jump(start);
+                    }
+                }
                 Command::Play => {
                     if !self.playing {
                         self.playing = true;
@@ -681,7 +696,7 @@ impl Engine {
     fn home(&self) -> u64 {
         match self.mode {
             PlayMode::Pattern(_) => 0,
-            PlayMode::Song => self.start_position,
+            PlayMode::Song => self.range.map_or(self.start_position, |(start, _)| start),
         }
     }
 
@@ -750,15 +765,17 @@ impl Engine {
             }
             PlayMode::Song => {
                 self.step += 1;
+                let (start, end) = self.range.unwrap_or((0, self.song.end()));
 
-                if self.step >= self.song.end() && !self.looping {
+                if self.step >= end && !self.looping {
                     self.playing = false;
                     return;
                 }
 
-                // The end of the song: back to the start, cutting audio clips still ringing.
-                if self.step >= self.song.end() {
-                    self.step = 0;
+                // The end of the song (or range): back to the start, cutting audio clips still
+                // ringing, and picking up those already under way there.
+                if self.step >= end {
+                    self.step = start;
 
                     for voice in self.voices.iter_mut().filter(|v| v.channel == PLAYLIST) {
                         voice.fading = true;
@@ -767,6 +784,8 @@ impl Engine {
                             retire(&mut self.garbage, voice.sample.take());
                         }
                     }
+
+                    self.resume_audio_clips();
                 }
             }
         }

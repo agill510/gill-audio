@@ -7,7 +7,7 @@ use std::sync::mpsc::Receiver;
 
 use eframe::egui::{self, vec2};
 use gill_engine::Command;
-use gill_engine::engine::{PlayMode, STEPS_PER_BEAT};
+use gill_engine::engine::{PlayMode, STEPS_PER_BAR, STEPS_PER_BEAT};
 
 use super::{GillApp, Loaded};
 use crate::project::{Project, project_commands};
@@ -27,6 +27,8 @@ pub(super) enum Pending {
 pub(super) enum Range {
     Song,
     Pattern,
+    /// The stretch selected on the playlist's ruler.
+    Selection,
 }
 
 pub(super) struct Files {
@@ -43,6 +45,10 @@ pub(super) struct ExportState {
     pub open: bool,
     format: Format,
     range: Range,
+    /// A file per playlist track instead of one mix.
+    stems: bool,
+    /// Stems with every effect on (as heard), or all off.
+    wet: bool,
     running: Option<Running>,
     last: Option<Result<Report, String>>,
 }
@@ -52,7 +58,7 @@ type Running = (Arc<Progress>, Receiver<Result<Report, String>>);
 
 impl Default for ExportState {
     fn default() -> Self {
-        Self { open: false, format: Format::Wav24, range: Range::Song, running: None, last: None }
+        Self { open: false, format: Format::Wav24, range: Range::Song, stems: false, wet: true, running: None, last: None }
     }
 }
 
@@ -182,6 +188,7 @@ impl GillApp {
 
         self.send(Command::SetTempo(tempo));
         self.send(Command::SetMode(self.mode));
+        self.send(Command::SetRange(None));
         self.send(Command::SetPosition(0));
         self.song_dirty = false;
         self.files.saved = snapshot(&self.project, tempo, path.as_deref());
@@ -268,7 +275,7 @@ impl GillApp {
         }
 
         if pressed(Modifiers::COMMAND, Key::E) {
-            self.export.open = true;
+            self.open_export();
         }
 
         // Closing the window: ask first if there's unsaved work.
@@ -324,6 +331,15 @@ impl GillApp {
         }
     }
 
+    /// Opens the export window; with a selection on the playlist, set to export just it.
+    pub(super) fn open_export(&mut self) {
+        if !self.export.open && self.playlist.selection.is_some() {
+            self.export.range = Range::Selection;
+        }
+
+        self.export.open = true;
+    }
+
     /// The export window: what to export and how, then a progress bar while it renders.
     pub(super) fn export_window(&mut self, ctx: &egui::Context) {
         // A finished export.
@@ -366,9 +382,51 @@ impl GillApp {
 
                 ui.label(egui::RichText::new(theme::caption("What")).font(mono(10.5)).color(text_dim()));
                 ui.horizontal(|ui| {
-                    ui.radio_value(&mut self.export.range, Range::Song, "The song (playlist)");
-                    ui.radio_value(&mut self.export.range, Range::Pattern, format!("{} only", self.project.pattern().name));
+                    ui.radio_value(&mut self.export.range, Range::Song, "The song");
+
+                    if let Some((a, b)) = self.playlist.selection {
+                        let bar = |s: u64| s as f64 / STEPS_PER_BAR as f64 + 1.0;
+                        ui.radio_value(
+                            &mut self.export.range,
+                            Range::Selection,
+                            format!("The selection (bar {:.4} to {:.4})", bar(a), bar(b)).replace(".0000", ""),
+                        );
+                    }
+
+                    ui.add_enabled_ui(!self.export.stems, |ui| {
+                        ui.radio_value(&mut self.export.range, Range::Pattern, format!("{} only", self.project.pattern().name));
+                    });
                 });
+
+                if self.export.range == Range::Selection && self.playlist.selection.is_none() {
+                    self.export.range = Range::Song;
+                }
+
+                ui.add_space(10.0);
+                ui.label(egui::RichText::new(theme::caption("As")).font(mono(10.5)).color(text_dim()));
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut self.export.stems, false, "One mix");
+                    ui.radio_value(&mut self.export.stems, true, "Stems: a file for each playlist track");
+                });
+
+                if self.export.stems {
+                    if self.export.range == Range::Pattern {
+                        self.export.range = Range::Song;
+                    }
+
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut self.export.wet, true, "Wet (effects on, as you hear it)");
+                        ui.radio_value(&mut self.export.wet, false, "Dry (all effects off)");
+                    });
+                    ui.label(
+                        egui::RichText::new(
+                            "Every stem lasts as long as the whole export, silence included, so they all line up from the start.",
+                        )
+                        .font(sans(12.5))
+                        .color(text_faint()),
+                    );
+                }
+
                 ui.add_space(10.0);
 
                 ui.label(egui::RichText::new(theme::caption("Format")).font(mono(10.5)).color(text_dim()));
@@ -403,7 +461,9 @@ impl GillApp {
                         Some(Ok(report)) => {
                             ui.add_space(10.0);
                             let name = report.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                            ui.label(egui::RichText::new(format!("Saved {name} ({:.1} s)", report.seconds)).font(sans(13.0)).color(text()));
+                            let what =
+                                if report.files > 1 { format!("Saved {} stems in {name}", report.files) } else { format!("Saved {name}") };
+                            ui.label(egui::RichText::new(format!("{what} ({:.1} s)", report.seconds)).font(sans(13.0)).color(text()));
 
                             if report.peak_db > 0.0 {
                                 ui.label(
@@ -445,49 +505,113 @@ impl GillApp {
     fn start_export(&mut self) {
         let format = self.export.format;
         let name = project_name(self.files.path.as_deref());
-        let mut dialog = rfd::FileDialog::new()
-            .add_filter(format.extension().to_uppercase(), &[format.extension()])
-            .set_title("Export")
-            .set_file_name(format!("{name}.{}", format.extension()));
-
-        if let Some(folder) = self.files.path.as_ref().and_then(|p| p.parent()).or(self.settings.last_folder.as_deref()) {
-            dialog = dialog.set_directory(folder);
-        }
-
-        let Some(mut path) = dialog.save_file() else {
-            return;
-        };
-
-        if path.extension().is_none() {
-            path.set_extension(format.extension());
-        }
+        let start_folder =
+            self.files.path.as_ref().and_then(|p| p.parent()).or(self.settings.last_folder.as_deref()).map(Path::to_path_buf);
 
         let rate = self.output.handle.shared.sample_rate;
         let step_frames = rate as f64 * 60.0 / self.tempo / STEPS_PER_BEAT as f64;
-        let (mode, steps) = match self.export.range {
-            Range::Song => (PlayMode::Song, self.project.end()),
-            Range::Pattern => (PlayMode::Pattern(self.project.current_pattern), self.project.pattern().length as u64),
+        let (mode, start_step, range, steps) = match (self.export.range, self.playlist.selection) {
+            (Range::Pattern, _) => (PlayMode::Pattern(self.project.current_pattern), 0, None, self.project.pattern().length as u64),
+            (Range::Selection, Some((a, b))) => (PlayMode::Song, a, Some((a, b)), b - a),
+            _ => (PlayMode::Song, 0, None, self.project.end()),
         };
-        let job = Job {
-            commands: project_commands(&mut self.project, rate as f64, false),
-            mode,
-            tempo: self.tempo,
-            sample_rate: rate,
-            length_frames: (steps as f64 * step_frames).ceil() as u64,
-            format,
-            path,
+        let length_frames = (steps as f64 * step_frames).ceil() as u64;
+        let tempo = self.tempo;
+        let dry = self.export.stems && !self.export.wet;
+        let job = |project: &mut Project, song: Option<gill_engine::Song>, path: PathBuf| {
+            let mut commands = project_commands(project, rate as f64, false);
+
+            if let Some(song) = song {
+                commands.push(Command::SetSong(Arc::new(song)));
+            }
+
+            if dry {
+                commands.extend((0..gill_engine::MIXER_TRACKS).map(|track| Command::SetTrackEffectsOn { track, on: false }));
+            }
+
+            Job { commands, mode, start_step, range, exact_frames: None, tempo, sample_rate: rate, length_frames, format, path }
         };
+
         let progress = Arc::new(Progress::default());
         let (tx, rx) = std::sync::mpsc::channel();
         let shared = progress.clone();
 
-        std::thread::spawn(move || {
-            let _ = tx.send(render::export(job, shared));
-        });
+        if self.export.stems {
+            let mut dialog = rfd::FileDialog::new().set_title("Choose where the stems folder goes");
+
+            if let Some(folder) = &start_folder {
+                dialog = dialog.set_directory(folder);
+            }
+
+            let Some(parent) = dialog.pick_folder() else {
+                return;
+            };
+
+            let folder = parent.join(format!("{name} Stems"));
+
+            if let Err(e) = std::fs::create_dir_all(&folder) {
+                self.export.last = Some(Err(format!("can't make the folder: {e}")));
+                return;
+            }
+
+            // A stem for each playlist track with something on it (and not muted).
+            let tracks: Vec<usize> = (0..self.project.tracks.len())
+                .filter(|&t| !self.project.tracks[t].muted && self.project.clips.iter().any(|c| c.track == t))
+                .collect();
+
+            if tracks.is_empty() {
+                self.export.last = Some(Err("there's nothing on the playlist to export".into()));
+                return;
+            }
+
+            let mix = job(&mut self.project, None, PathBuf::new());
+            let stems: Vec<Job> = tracks
+                .iter()
+                .enumerate()
+                .map(|(k, &track)| {
+                    let mut song = self.project.song();
+                    song.muted_tracks = (0..self.project.tracks.len()).map(|t| t != track).collect();
+                    let file = format!("{:02} {}.{}", k + 1, safe_file_name(&self.project.tracks[track].name), format.extension());
+                    job(&mut self.project, Some(song), folder.join(file))
+                })
+                .collect();
+
+            std::thread::spawn(move || {
+                let _ = tx.send(render::export_stems(mix, stems, folder, shared));
+            });
+        } else {
+            let mut dialog = rfd::FileDialog::new()
+                .add_filter(format.extension().to_uppercase(), &[format.extension()])
+                .set_title("Export")
+                .set_file_name(format!("{name}.{}", format.extension()));
+
+            if let Some(folder) = &start_folder {
+                dialog = dialog.set_directory(folder);
+            }
+
+            let Some(mut path) = dialog.save_file() else {
+                return;
+            };
+
+            if path.extension().is_none() {
+                path.set_extension(format.extension());
+            }
+
+            let job = job(&mut self.project, None, path);
+
+            std::thread::spawn(move || {
+                let _ = tx.send(render::export(job, shared));
+            });
+        }
 
         self.export.last = None;
         self.export.running = Some((progress, rx));
     }
+}
+
+/// A track name that's safe as a file name.
+fn safe_file_name(name: &str) -> String {
+    name.chars().map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '-' } else { c }).collect()
 }
 
 /// Shows a file in Finder (or the file manager).

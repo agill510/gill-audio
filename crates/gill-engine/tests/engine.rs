@@ -806,3 +806,24 @@ fn without_looping_the_song_plays_once_and_rings_out() {
     assert!(out[150_000].abs() > 0.1, "the sample rang on past the end");
     assert!(out[250_000].abs() < 1e-6, "and nothing played again");
 }
+
+#[test]
+fn a_range_plays_and_loops_just_that_stretch() {
+    // 120 BPM: a step is 6000 frames. Pattern clips (one hit each) on bars 1, 2 and 3; the range is bar 2.
+    let (mut handle, mut engine) = setup(120.0);
+    handle.send(Command::SetSample { channel: 0, sample: Some(impulse()) });
+    handle.send(Command::SetSong(song(vec![pattern_clip(0, 0, 16), pattern_clip(0, 16, 16), pattern_clip(0, 32, 16)], vec![])));
+    handle.send(Command::SetMode(PlayMode::Song));
+    handle.send(Command::SetRange(Some((16, 32))));
+    handle.send(Command::Play);
+    // Only bar 2's hit, every bar (96000 frames).
+    assert_eq!(hits(&render(&mut engine, 250_000, 512)), vec![0, 96_000, 192_000]);
+    assert!((16..32).contains(&(handle.shared.step() as u64)));
+
+    // Without looping (exporting), it stops at the range's end.
+    handle.send(Command::Stop);
+    handle.send(Command::SetLooping(false));
+    handle.send(Command::Play);
+    assert_eq!(hits(&render(&mut engine, 250_000, 512)), vec![0]);
+    assert!(!handle.shared.is_playing());
+}

@@ -41,6 +41,12 @@ pub struct Job {
     /// Everything the engine needs to play the project (see `project::project_commands`).
     pub commands: Vec<Command>,
     pub mode: PlayMode,
+    /// Where playback starts, in steps (song mode).
+    pub start_step: u64,
+    /// Just this stretch of the song (in steps), when a selection is exported.
+    pub range: Option<(u64, u64)>,
+    /// Exactly this many frames, silence and all (stems all match the mix's length).
+    pub exact_frames: Option<u64>,
     pub tempo: f64,
     pub sample_rate: u32,
     /// How long the song (or pattern) is, before its tails ring out.
@@ -49,18 +55,23 @@ pub struct Job {
     pub path: PathBuf,
 }
 
-/// How far an export has got, shared with the UI.
+/// How far an export has got, shared with the UI: through the current render, and through the
+/// renders it takes (stems take several).
 #[derive(Default)]
 pub struct Progress {
     pub done: AtomicU64,
     pub total: AtomicU64,
+    pub stage: AtomicU64,
+    pub stages: AtomicU64,
     pub cancel: AtomicBool,
 }
 
 impl Progress {
     pub fn fraction(&self) -> f32 {
         let total = self.total.load(Ordering::Relaxed).max(1);
-        (self.done.load(Ordering::Relaxed) as f32 / total as f32).min(1.0)
+        let within = (self.done.load(Ordering::Relaxed) as f32 / total as f32).min(1.0);
+        let stages = self.stages.load(Ordering::Relaxed).max(1) as f32;
+        ((self.stage.load(Ordering::Relaxed) as f32 + within) / stages).min(1.0)
     }
 }
 
@@ -70,6 +81,8 @@ pub struct Report {
     pub seconds: f64,
     /// The loudest sample, in dBFS: above 0, the export clipped.
     pub peak_db: f32,
+    /// Files written (stems: one per track; `path` is then their folder).
+    pub files: usize,
 }
 
 const BLOCK: usize = 512;
@@ -89,7 +102,8 @@ pub fn render(job: &mut Job, progress: &Progress) -> Result<(Vec<f32>, Vec<f32>)
         Command::SetTempo(job.tempo),
         Command::SetLooping(false),
         Command::SetMode(job.mode),
-        Command::SetPosition(0),
+        Command::SetRange(job.range),
+        Command::SetPosition(job.start_step),
         Command::Play,
     ]);
 
@@ -126,7 +140,7 @@ pub fn render(job: &mut Job, progress: &Progress) -> Result<(Vec<f32>, Vec<f32>)
             right.push(frame[1]);
         }
 
-        if started && !playing {
+        if started && !playing && job.exact_frames.is_none() {
             // Ringing out: stop after a stretch of silence.
             tail += BLOCK as u64;
             let quiet = buffer.iter().all(|v| v.abs() < SILENT);
@@ -143,6 +157,16 @@ pub fn render(job: &mut Job, progress: &Progress) -> Result<(Vec<f32>, Vec<f32>)
         }
 
         progress.done.store(left.len() as u64, Ordering::Relaxed);
+
+        if job.exact_frames.is_some_and(|n| left.len() as u64 >= n) {
+            break;
+        }
+    }
+
+    if let Some(n) = job.exact_frames {
+        left.resize(n as usize, 0.0);
+        right.resize(n as usize, 0.0);
+        return Ok((left, right));
     }
 
     // Keep a short stretch of the silence at the end, not all of it.
@@ -156,16 +180,44 @@ pub fn render(job: &mut Job, progress: &Progress) -> Result<(Vec<f32>, Vec<f32>)
 
 /// Renders and writes the file.
 pub fn export(mut job: Job, progress: Arc<Progress>) -> Result<Report, String> {
+    progress.stages.store(1, Ordering::Relaxed);
     let (left, right) = render(&mut job, &progress)?;
-    let peak = left.iter().chain(&right).fold(0.0f32, |m, v| m.max(v.abs()));
+    let peak = write(&job, &left, &right)?;
+    progress.done.store(progress.total.load(Ordering::Relaxed), Ordering::Relaxed);
+    Ok(Report { path: job.path, seconds: left.len() as f64 / job.sample_rate as f64, peak_db: peak, files: 1 })
+}
+
+/// Writes the job's file; returns its peak in dBFS.
+fn write(job: &Job, left: &[f32], right: &[f32]) -> Result<f32, String> {
+    let peak = left.iter().chain(right).fold(0.0f32, |m, v| m.max(v.abs()));
 
     match job.format {
-        Format::Mp3(kbps) => write_mp3(&job.path, &left, &right, job.sample_rate, kbps)?,
-        format => write_wav(&job.path, &left, &right, job.sample_rate, format)?,
+        Format::Mp3(kbps) => write_mp3(&job.path, left, right, job.sample_rate, kbps)?,
+        format => write_wav(&job.path, left, right, job.sample_rate, format)?,
     }
 
-    progress.done.store(progress.total.load(Ordering::Relaxed), Ordering::Relaxed);
-    Ok(Report { path: job.path, seconds: left.len() as f64 / job.sample_rate as f64, peak_db: 20.0 * peak.max(1e-9).log10() })
+    Ok(20.0 * peak.max(1e-9).log10())
+}
+
+/// Stems: the mix is played first to find how long the whole thing lasts (with its tails), then
+/// each stem is played to exactly that length and written, so they all line up from 0:00.
+pub fn export_stems(mut mix: Job, stems: Vec<Job>, folder: PathBuf, progress: Arc<Progress>) -> Result<Report, String> {
+    progress.stages.store(stems.len() as u64 + 1, Ordering::Relaxed);
+    let (left, _) = render(&mut mix, &progress)?;
+    let length = left.len() as u64;
+    drop(left);
+    let mut peak = f32::NEG_INFINITY;
+    let count = stems.len();
+
+    for (k, mut stem) in stems.into_iter().enumerate() {
+        progress.stage.store(k as u64 + 1, Ordering::Relaxed);
+        stem.exact_frames = Some(length);
+        let (left, right) = render(&mut stem, &progress)?;
+        peak = peak.max(write(&stem, &left, &right)?);
+    }
+
+    progress.stage.store(count as u64 + 1, Ordering::Relaxed);
+    Ok(Report { path: folder, seconds: length as f64 / mix.sample_rate as f64, peak_db: peak, files: count })
 }
 
 fn write_wav(path: &std::path::Path, left: &[f32], right: &[f32], sample_rate: u32, format: Format) -> Result<(), String> {
@@ -265,6 +317,9 @@ mod tests {
                 Command::SetSong(Arc::new(song)),
             ],
             mode: PlayMode::Song,
+            start_step: 0,
+            range: None,
+            exact_frames: None,
             tempo: 120.0,
             sample_rate: rate as u32,
             length_frames: 2 * rate as u64,
@@ -306,6 +361,25 @@ mod tests {
         // And the MP3 decodes back to about the same length.
         let decoded = gill_engine::load_sample(&mp3, 48_000).unwrap();
         assert!((decoded.frames() as f64 / 48_000.0 - report.seconds).abs() < 0.1);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn stems_all_last_as_long_as_the_mix() {
+        let dir = std::env::temp_dir().join(format!("gill-stems-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mix = job(Format::Wav16, PathBuf::new());
+        // A stem with nothing in it (as if its track were empty) still lasts as long as the mix.
+        let mut silent = job(Format::Wav16, dir.join("01 Empty.wav"));
+        silent.commands.truncate(1);
+        let full = job(Format::Wav16, dir.join("02 Drums.wav"));
+        let report = export_stems(mix, vec![silent, full], dir.clone(), Arc::new(Progress::default())).unwrap();
+        assert_eq!(report.files, 2);
+
+        let lengths: Vec<u32> =
+            ["01 Empty.wav", "02 Drums.wav"].iter().map(|f| hound::WavReader::open(dir.join(f)).unwrap().duration()).collect();
+        assert_eq!(lengths[0], lengths[1]);
+        assert!((lengths[0] as f64 / 48_000.0 - report.seconds).abs() < 1e-6);
         std::fs::remove_dir_all(dir).ok();
     }
 }

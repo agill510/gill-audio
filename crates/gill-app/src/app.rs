@@ -758,7 +758,7 @@ impl GillApp {
             // Right side: load.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if chip(ui, "EXPORT", self.export.open).on_hover_text("Export the song as WAV or MP3").clicked() {
-                    self.export.open = true;
+                    self.open_export();
                 }
 
                 ui.add_space(10.0);
@@ -979,7 +979,7 @@ impl GillApp {
                 ui.separator();
 
                 if ui.add(egui::Button::new("Export…").shortcut_text(format!("{command}E"))).clicked() {
-                    self.export.open = true;
+                    self.open_export();
                 }
 
                 ui.separator();

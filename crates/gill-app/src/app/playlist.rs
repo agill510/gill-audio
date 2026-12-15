@@ -5,6 +5,7 @@
 //! edit it. The ruler sets where song playback starts.
 
 use eframe::egui::{self, Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
+use gill_engine::Command;
 use gill_engine::engine::{PlayMode, STEPS_PER_BAR, STEPS_PER_BEAT};
 use gill_engine::song::TICKS_PER_STEP;
 
@@ -42,6 +43,10 @@ enum Drag {
         clip: usize,
     },
     Position,
+    /// Making a selection on the ruler, from where the drag began (in steps).
+    Select {
+        anchor: u64,
+    },
 }
 
 pub(super) struct PlaylistState {
@@ -55,11 +60,25 @@ pub(super) struct PlaylistState {
     drag: Option<Drag>,
     /// Where the grid was drawn last, so drops can find their track and time.
     grid: Rect,
+    /// The stretch selected on the ruler (start and end, in steps): playback loops it, and
+    /// export takes just it.
+    pub selection: Option<(u64, u64)>,
+    /// When the ruler was last pressed, to tell a double-click (and drag) from a click.
+    last_ruler_press: f64,
 }
 
 impl Default for PlaylistState {
     fn default() -> Self {
-        Self { brush: None, scroll: Vec2::ZERO, zoom: 6.0, snap: 4 * TICKS_PER_STEP, drag: None, grid: Rect::NOTHING }
+        Self {
+            brush: None,
+            scroll: Vec2::ZERO,
+            zoom: 6.0,
+            snap: 4 * TICKS_PER_STEP,
+            drag: None,
+            grid: Rect::NOTHING,
+            selection: None,
+            last_ruler_press: f64::NEG_INFINITY,
+        }
     }
 }
 
@@ -341,26 +360,90 @@ impl GillApp {
         }
     }
 
+    /// The ruler: click or drag to set where the song plays from; double-click and drag to select a
+    /// stretch (playback loops it, export takes just it). A click outside the selection, or a
+    /// right-click, clears it.
     fn playlist_ruler_input(&mut self, ui: &mut egui::Ui, ruler: Rect) {
         let response = ui.interact(ruler, ui.scope_id().with("playlist-ruler"), Sense::click_and_drag());
+        let free = ui.input(|i| i.modifiers.alt);
+        // Selections and the start point fall on steps: the snap grid, or the nearest step when it's finer.
+        let step_at = |state: &PlaylistState, x: f32| {
+            let grid = if free { TICKS_PER_STEP } else { state.snap.max(TICKS_PER_STEP) };
+            ((state.step_at(x) * T / grid as f64).round() as u64 * grid) / TICKS_PER_STEP
+        };
+
+        if response.secondary_clicked() {
+            self.set_selection(None);
+        }
+
+        // A press that began on the ruler (counted even when the button is already up again).
+        let pressed = ui
+            .input(|i| {
+                i.events.iter().find_map(|e| match e {
+                    egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. } => Some(*pos),
+                    _ => None,
+                })
+            })
+            .filter(|p| ruler.contains(*p) && ui.ctx().layer_id_at(*p) == Some(ui.layer_id()));
+
+        if let Some(p) = pressed {
+            let step = step_at(&self.playlist, p.x);
+            let now = ui.input(|i| i.time);
+            let double = now - self.playlist.last_ruler_press < 0.4;
+            self.playlist.last_ruler_press = now;
+
+            if double {
+                self.playlist.drag = Some(Drag::Select { anchor: step });
+            } else {
+                // A click outside the selection clears it.
+                if self.playlist.selection.is_some_and(|(a, b)| step < a || step >= b) {
+                    self.set_selection(None);
+                }
+
+                self.playlist.drag = Some(Drag::Position);
+            }
+        }
 
         if response.is_pointer_button_down_on()
             && let Some(p) = response.interact_pointer_pos()
         {
-            // The song starts on a step: the snap grid, or the nearest step when it's finer.
-            let tick = self.playlist.snap_round(self.playlist.step_at(p.x), ui.input(|i| i.modifiers.alt));
-            let step = (tick as f64 / T).round() as u64;
+            let step = step_at(&self.playlist, p.x);
 
-            if step != self.position {
-                self.set_position(step);
+            match self.playlist.drag {
+                Some(Drag::Select { anchor }) => {
+                    let selection = (anchor.min(step), anchor.max(step));
+
+                    if self.playlist.selection != Some(selection) {
+                        self.playlist.selection = Some(selection);
+                    }
+                }
+                Some(Drag::Position) if self.playlist.selection.is_none() && step != self.position => self.set_position(step),
+                _ => {}
             }
-
-            self.playlist.drag = Some(Drag::Position);
+        } else if let Some(Drag::Select { .. }) = self.playlist.drag {
+            // Released: an empty selection is none.
+            let selection = self.playlist.selection.filter(|(a, b)| b > a);
+            self.playlist.drag = None;
+            self.set_selection(selection);
         } else if matches!(self.playlist.drag, Some(Drag::Position)) {
             self.playlist.drag = None;
         }
 
-        response.on_hover_text("Click or drag to set where the song plays from");
+        response.on_hover_text(
+            "Click or drag: where the song plays from · double-click and drag: select a stretch to loop and export · right-click: clear",
+        );
+    }
+
+    /// Sets (or clears) the selection, and has the engine loop it in song mode.
+    pub(super) fn set_selection(&mut self, selection: Option<(u64, u64)>) {
+        self.playlist.selection = selection;
+        self.send(Command::SetRange(selection));
+
+        if let Some((start, _)) = selection {
+            self.set_mode(PlayMode::Song);
+            self.position = start;
+            self.send(Command::SetPosition(start));
+        }
     }
 
     fn draw_grid(&self, painter: &egui::Painter, grid: Rect) {
@@ -396,6 +479,12 @@ impl GillApp {
             } else if show_beats && step.is_multiple_of(STEPS_PER_BEAT as u64) {
                 painter.vline(state.x_of(step as f64), grid.top()..=bottom, Stroke::new(1.0, line().gamma_multiply(0.7)));
             }
+        }
+
+        // The selection, over the tracks.
+        if let Some((a, b)) = state.selection {
+            let band = Rect::from_x_y_ranges(state.x_of(a as f64)..=state.x_of(b as f64), grid.top()..=bottom);
+            painter.rect_filled(band, CornerRadius::ZERO, accent().gamma_multiply(0.06));
         }
 
         // The end of the song, where it loops.
@@ -504,6 +593,15 @@ impl GillApp {
     fn draw_ruler(&self, painter: &egui::Painter, ruler: Rect) {
         let state = &self.playlist;
         painter.rect_filled(ruler, CornerRadius::ZERO, background());
+
+        // The selection, as a band on the ruler.
+        if let Some((a, b)) = state.selection {
+            let band = Rect::from_x_y_ranges(state.x_of(a as f64)..=state.x_of(b as f64), ruler.y_range());
+            painter.rect_filled(band, CornerRadius::ZERO, accent().gamma_multiply(0.35));
+            painter.vline(band.left(), ruler.y_range(), Stroke::new(1.5, accent_bright()));
+            painter.vline(band.right(), ruler.y_range(), Stroke::new(1.5, accent_bright()));
+        }
+
         painter.hline(ruler.x_range(), ruler.bottom() - 0.5, Stroke::new(1.0, line_bright()));
 
         // Bar numbers, thinned out when zoomed out.
