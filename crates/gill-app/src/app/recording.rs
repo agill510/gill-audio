@@ -151,6 +151,7 @@ impl GillApp {
         }
 
         let path = next_take_path(&self.recordings_folder());
+        self.project.takes.push(path.clone());
         let rate = self.output.handle.shared.sample_rate;
         let tx = self.loaded_tx.clone();
         let ctx = self.ctx.clone();

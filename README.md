@@ -81,8 +81,15 @@ Like FL Studio: make patterns in the channel rack, arrange them on the playlist.
 | | |
 | --- | --- |
 | **Windows** | The playlist, channel rack and mixer are windows: open any together, move and resize them, minimise (the arrow) or close them. **View** (or F5, F6, F9) opens them again; **View > Arrange windows** puts them back. |
-| **Browser** | The sidebar (F8): **+ Folder** adds a folder of sample packs; open its folders, click a file to hear it, drag it onto the rack (a channel) or the playlist (a clip). |
-| **Add samples** | Drag from the browser, drop audio files on the channel rack, or **+ Add samples**. Each becomes a channel. |
+| **Browser** | The sidebar (F8): **+ Folder** adds a folder of sample packs; open its folders, click a file to hear it once, drag it onto the rack (a channel) or the playlist (a clip). Files still in iCloud (☁) download when clicked. **History** holds your recent playbacks and your last edits: click an edit to go back to it. The bottom half lists this project's recordings; **Delete unused…** deletes the takes that aren't on the playlist from your Mac. |
+| **Playback bar** | Appears at the bottom while you hear a file: play it again, **LOOP**, **60 S LIMIT** (off to hear long files to the end), or drag it from the bar onto the rack or playlist. |
+| **Undo** | Cmd+Z and Cmd+Shift+Z (Edit menu), or click any edit in the browser's History. |
+| **Windows** | Double-click a window's title bar to fill the desk with it; again to put it back. |
+| **Solo** | Right-click a channel's light, a playlist track's light or a mixer strip to hear only that; right-click again to hear everything. |
+| **Rename** | Hover a pattern's name (in the rack), a playlist track or the insert's name (mixer panel) and click to type. |
+| **Insert presets** | **PRESETS** in the mixer panel: save a track's effects under a name, load them onto any track. |
+| **Selection** | Double-click and drag on the playlist's bar numbers: playback loops that stretch, and export takes just it. Right-click the ruler to clear it. |
+| **Add samples** | Drag from the browser, or drop audio files from Finder on the channel rack. Each becomes a channel. |
 | **Steps** | Click a step to switch it on or off. Hold the button and sweep across steps to paint them. |
 | **Patterns** | The pattern picker in the top bar: choose one, or **+ New pattern**. The rack shows and edits the one chosen; 1, 2 or 4 bars each. |
 | **Playlist** | Click an empty spot to paint the brush (the pattern chosen, or the last clip clicked). Drag a clip to move it, drag its right end to resize it, right-click to delete it, double-click a pattern clip to edit it. |
@@ -97,8 +104,9 @@ Like FL Studio: make patterns in the channel rack, arrange them on the playlist.
 | **Effects** | In the panel: click an empty slot to add one, click an effect to open its window. The light bypasses one effect; **FX ON/OFF** switches all the track's effects at once. Right-click an effect to move it up or down, replace or remove it. Escape closes the window in front. |
 | **Record** | The round button beside Play: plays the song from its position and records your microphone onto the first free playlist track. You don't hear the input while recording; the take is lined up with the beat afterwards and saved in the project's *Recordings* folder. Up to 10 minutes a take. |
 | **Projects** | **File > Save** (Cmd+S) saves a `.gill` file; samples stay where they are (keep them in the project's folder to move it as one). **Open** (Cmd+O), **New** (Cmd+N). Gill Audio asks before unsaved changes are lost. |
-| **Export** | **EXPORT** (top right), **File > Export** or Cmd+E: the song or the current pattern as WAV (16 or 24-bit, or 32-bit float) or MP3 (320, 256 or 192 kbps). Effect tails ring out at the end. |
-| **Settings** | **Settings > Audio**: output device, buffer size, recording input. **Settings > Plugins**: the built-in effects. **View > Skin**: Midnight, Graphite, Emerald, Amber, Crimson or Violet. |
+| **Export** | **EXPORT** (top right), **File > Export** or Cmd+E: the song, the selection or the current pattern as WAV (16 or 24-bit, or 32-bit float) or MP3 (320, 256 or 192 kbps). Effect tails ring out at the end. **Stems**: a file per playlist track in a folder you choose, wet or dry, all the same length. |
+| **Settings** | **Audio**: output device, buffer size, recording input. **Plugins**: the built-in effects. **Folders**: where Save starts (your projects folder) and your sample folders. **History**: how many playbacks and edits to keep. **View > Skin**: Midnight, Graphite, Emerald, Amber, Crimson or Violet. |
+| **VSTs** | **+ VSTs** in the channel rack lists the VST3 plugins on your Mac; loading them is still to come. |
 | **Keys** | Space: play/stop. L: pattern/song. F5: playlist. F6: channel rack. F8: browser. F9: mixer. Cmd+S, Cmd+O, Cmd+N, Cmd+E. |
 | **BPM** | Drag up or down; double-click to type a tempo, or to reset it to 140. |
 | **Click** | The metronome. |

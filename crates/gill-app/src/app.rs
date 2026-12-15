@@ -3,6 +3,7 @@
 mod browser;
 mod effects;
 mod files;
+mod history;
 mod mixer;
 mod playlist;
 mod plugins;
@@ -157,6 +158,10 @@ pub struct GillApp {
     /// A mixer track's effects being saved as a preset: the track, and the name so far.
     preset_naming: Option<(usize, String)>,
     plugin_picker: plugins::PluginPicker,
+    history: history::History,
+    /// Every sample and impulse response the project has used, by file, for going back in the History.
+    sample_cache: HashMap<PathBuf, Arc<SampleData>>,
+    ir_cache: HashMap<PathBuf, Arc<PreparedIr>>,
     settings: Settings,
     /// The settings as last saved: when they differ, they're saved again.
     saved_settings: String,
@@ -211,6 +216,9 @@ impl GillApp {
             fx_drag: None,
             preset_naming: None,
             plugin_picker: plugins::PluginPicker::default(),
+            history: history::History::new("New project", String::new()),
+            sample_cache: HashMap::new(),
+            ir_cache: HashMap::new(),
             saved_settings: serde_json::to_string(&settings).unwrap_or_default(),
             browser: browser::BrowserState::default(),
             files: files::Files::new(&Project::new(), 140.0),
@@ -241,6 +249,8 @@ impl GillApp {
         } else if !files.is_empty() {
             app.load_files(files, Destination::Channel(None), &cc.egui_ctx);
         }
+
+        app.start_history("New project");
 
         app
     }
@@ -322,9 +332,11 @@ impl GillApp {
                     Destination::Clip { track, start } => Destination::Clip { track: track + k, start },
                     other => other,
                 };
-                let result = match gill_engine::load_sample(&path, rate) {
+                let loaded =
+                    browser::download_if_in_icloud(&path).and_then(|_| gill_engine::load_sample(&path, rate).map_err(|e| e.to_string()));
+                let result = match loaded {
                     Ok(sample) => Loaded::Sample { destination, sample },
-                    Err(e) => Loaded::Failed { file, error: e.to_string() },
+                    Err(error) => Loaded::Failed { file, error },
                 };
 
                 if tx.send(result).is_err() {
@@ -398,10 +410,7 @@ impl GillApp {
                 }
                 Loaded::Ir { track, slot, ir, path } => self.receive_ir(track, slot, ir, path),
                 Loaded::Project { path, file, loaded, reopened } => self.receive_project(path, *file, *loaded, reopened),
-                Loaded::Preview { path, sample } => {
-                    self.send(Command::PreviewSample(sample.clone()));
-                    self.browser.preview = Some((path, sample));
-                }
+                Loaded::Preview { path, sample } => self.receive_preview(path, sample),
                 Loaded::Failed { file, error } => self.say(format!("Couldn't load {file}: {error}")),
             }
         }
@@ -563,12 +572,15 @@ impl eframe::App for GillApp {
         self.keep_recording();
         self.unsaved_dialog(&ctx);
         self.preset_name_dialog(&ctx);
+        self.delete_takes_dialog(&ctx);
+        self.playback_bar(&ctx);
         self.plugin_picker_window(&ctx);
         self.file_shortcuts(&ctx);
 
         if let Some(title) = self.title.take() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
         }
+        self.track_history(&ctx);
         self.keep_settings();
         self.effect_windows(&ctx);
 
@@ -989,6 +1001,21 @@ impl GillApp {
                 }
             });
 
+            ui.menu_button("Edit", |ui| {
+                let command = if cfg!(target_os = "macos") { "\u{2318}" } else { "Ctrl+" };
+
+                if ui.add(egui::Button::new("Undo").shortcut_text(format!("{command}Z"))).clicked() {
+                    self.undo();
+                }
+
+                if ui.add(egui::Button::new("Redo").shortcut_text(format!("{command}\u{21e7}Z"))).clicked() {
+                    self.redo();
+                }
+
+                ui.separator();
+                ui.label(egui::RichText::new("Every edit is in the browser's History").font(sans(12.0)).color(text_faint()));
+            });
+
             ui.menu_button("Settings", |ui| {
                 if ui.button("Audio…").clicked() {
                     self.open_settings(settings_window::Tab::Audio);
@@ -996,6 +1023,14 @@ impl GillApp {
 
                 if ui.button("Plugins…").clicked() {
                     self.open_settings(settings_window::Tab::Plugins);
+                }
+
+                if ui.button("Folders…").clicked() {
+                    self.open_settings(settings_window::Tab::Folders);
+                }
+
+                if ui.button("History…").clicked() {
+                    self.open_settings(settings_window::Tab::History);
                 }
             });
 

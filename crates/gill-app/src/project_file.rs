@@ -51,6 +51,9 @@ pub struct ProjectFile {
     pub mixer: Vec<MixerTrackFile>,
     /// Per mixer track, the tracks it plays into.
     pub sends: Vec<Vec<usize>>,
+    /// The takes recorded in the project.
+    #[serde(default)]
+    pub takes: Vec<SampleRef>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -222,6 +225,7 @@ impl ProjectFile {
                 })
                 .collect(),
             sends: (0..MIXER_TRACKS).map(|t| project.routing.sends(t).to_vec()).collect(),
+            takes: project.takes.iter().map(|t| SampleRef::new(t, project_dir)).collect(),
         }
     }
 
@@ -338,6 +342,7 @@ impl ProjectFile {
         }
 
         project.routing = Routing::new(self.sends.clone()).unwrap_or_default();
+        project.takes = self.takes.iter().map(|t| t.resolve(project_dir)).collect();
         project
     }
 }

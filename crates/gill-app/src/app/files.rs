@@ -169,17 +169,39 @@ impl GillApp {
 
     /// Makes `project` the one being worked on, and has the engine play it from scratch.
     fn load_project(&mut self, project: Project, tempo: f64, path: Option<PathBuf>) {
+        self.install_project(project, tempo, false);
+        self.files.saved = snapshot(&self.project, tempo, path.as_deref());
+        self.files.path = path;
+        self.update_title();
+        self.start_history(if self.files.path.is_some() { "Opened the project" } else { "New project" });
+    }
+
+    /// Puts `project` in place and has the engine play it from scratch. `keep_view`: leave the
+    /// windows, the playlist's place and the transport as they are (going back in the History).
+    pub(super) fn install_project(&mut self, project: Project, tempo: f64, keep_view: bool) {
         self.playing = false;
         self.send(Command::Stop);
         self.send(Command::Reset);
         self.project = project;
         self.tempo = tempo;
-        self.mode = PlayMode::Pattern(self.project.current_pattern);
-        self.position = 0;
-        self.open_effects.clear();
-        self.overviews.clear();
-        self.selected_track = gill_engine::MASTER;
-        self.playlist = super::playlist::PlaylistState::default();
+        self.remember_samples();
+
+        if keep_view {
+            self.project.current_pattern = self.project.current_pattern.min(self.project.patterns.len() - 1);
+            self.open_effects.retain(|&(t, s)| self.project.mixer[t].effects[s].is_some());
+        } else {
+            self.mode = PlayMode::Pattern(self.project.current_pattern);
+            self.position = 0;
+            self.open_effects.clear();
+            self.overviews.clear();
+            self.selected_track = gill_engine::MASTER;
+            self.playlist = super::playlist::PlaylistState::default();
+        }
+
+        if let PlayMode::Pattern(_) = self.mode {
+            self.mode = PlayMode::Pattern(self.project.current_pattern);
+        }
+
         let rate = self.sample_rate();
 
         for command in project_commands(&mut self.project, rate, true) {
@@ -188,12 +210,9 @@ impl GillApp {
 
         self.send(Command::SetTempo(tempo));
         self.send(Command::SetMode(self.mode));
-        self.send(Command::SetRange(None));
-        self.send(Command::SetPosition(0));
+        self.send(Command::SetRange(self.playlist.selection));
+        self.send(Command::SetPosition(self.position));
         self.song_dirty = false;
-        self.files.saved = snapshot(&self.project, tempo, path.as_deref());
-        self.files.path = path;
-        self.update_title();
     }
 
     pub(super) fn save(&mut self, ctx: &egui::Context) -> bool {
@@ -209,7 +228,8 @@ impl GillApp {
             .set_title("Save the project")
             .set_file_name(format!("{}.{}", project_name(self.files.path.as_deref()), project_file::EXTENSION));
 
-        if let Some(folder) = &self.settings.last_folder {
+        // Settings > Folders sets where projects go; else where one was last saved or opened.
+        if let Some(folder) = self.settings.projects_folder.as_ref().or(self.settings.last_folder.as_ref()) {
             dialog = dialog.set_directory(folder);
         }
 
@@ -272,6 +292,12 @@ impl GillApp {
 
         if pressed(Modifiers::COMMAND, Key::O) {
             self.file_action(Pending::Open, ctx);
+        }
+
+        if pressed(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) {
+            self.redo();
+        } else if pressed(Modifiers::COMMAND, Key::Z) {
+            self.undo();
         }
 
         if pressed(Modifiers::COMMAND, Key::E) {

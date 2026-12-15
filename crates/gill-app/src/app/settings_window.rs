@@ -16,6 +16,8 @@ use crate::theme::{self, *};
 pub(super) enum Tab {
     Audio,
     Plugins,
+    Folders,
+    History,
 }
 
 #[derive(Default)]
@@ -79,12 +81,22 @@ impl GillApp {
                     if crate::widgets::chip(ui, "PLUGINS", tab == Tab::Plugins).clicked() {
                         tab = Tab::Plugins;
                     }
+
+                    if crate::widgets::chip(ui, "FOLDERS", tab == Tab::Folders).clicked() {
+                        tab = Tab::Folders;
+                    }
+
+                    if crate::widgets::chip(ui, "HISTORY", tab == Tab::History).clicked() {
+                        tab = Tab::History;
+                    }
                 });
                 ui.add_space(16.0);
 
                 match tab {
                     Tab::Audio => reopen = self.audio_settings(ui),
                     Tab::Plugins => self.plugin_settings(ui),
+                    Tab::Folders => self.folder_settings(ui),
+                    Tab::History => self.history_settings(ui),
                 }
             });
 
@@ -177,6 +189,69 @@ impl GillApp {
             .font(sans(12.5))
             .color(text_faint()),
         );
+    }
+
+    fn folder_settings(&mut self, ui: &mut egui::Ui) {
+        ui.label(egui::RichText::new(theme::caption("Projects")).font(mono(10.5)).color(text_dim()));
+        let shown = self
+            .settings
+            .projects_folder
+            .as_ref()
+            .map_or_else(|| "Where you saved or opened a project last".to_owned(), |f| f.display().to_string());
+        ui.label(egui::RichText::new(shown).font(mono(11.0)).color(text()));
+        ui.horizontal(|ui| {
+            if ui.button("Choose…").clicked()
+                && let Some(folder) = rfd::FileDialog::new().set_title("Where your projects go").pick_folder()
+            {
+                self.settings.projects_folder = Some(folder);
+            }
+
+            if self.settings.projects_folder.is_some() && ui.button("Clear").clicked() {
+                self.settings.projects_folder = None;
+            }
+        });
+        ui.label(egui::RichText::new("Save (Cmd+S) for a new project starts in this folder.").font(sans(12.5)).color(text_faint()));
+        ui.add_space(14.0);
+
+        ui.label(egui::RichText::new(theme::caption("Sample folders")).font(mono(10.5)).color(text_dim()));
+
+        if self.settings.sample_folders.is_empty() {
+            ui.label(egui::RichText::new("None yet: + Folder in the browser adds one.").font(sans(12.5)).color(text_faint()));
+        }
+
+        for folder in self.settings.sample_folders.clone() {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(folder.display().to_string()).font(mono(11.0)).color(text()));
+
+                if ui.small_button("Remove").clicked() {
+                    self.settings.sample_folders.retain(|f| *f != folder);
+                }
+            });
+        }
+    }
+
+    fn history_settings(&mut self, ui: &mut egui::Ui) {
+        ui.label(egui::RichText::new(theme::caption("Keep in the History")).font(mono(10.5)).color(text_dim()));
+        ui.horizontal(|ui| {
+            ui.add(egui::DragValue::new(&mut self.settings.history_playbacks).range(5..=1000));
+            ui.label("recent playbacks");
+        });
+        ui.horizontal(|ui| {
+            ui.add(egui::DragValue::new(&mut self.settings.history_edits).range(5..=1000));
+            ui.label("edits to go back to (undo)");
+        });
+        ui.add_space(6.0);
+        ui.label(
+            egui::RichText::new("More edits use more memory while you work; they aren't saved with the project.")
+                .font(sans(12.5))
+                .color(text_faint()),
+        );
+
+        if ui.button("Clear recent playbacks").clicked() {
+            self.settings.recent_playbacks.clear();
+        }
+
+        self.settings.recent_playbacks.truncate(self.settings.history_playbacks);
     }
 
     /// Opens the output again with the chosen device and buffer, and has the new engine play the

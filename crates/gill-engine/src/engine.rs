@@ -105,7 +105,13 @@ pub enum Command {
     /// effects go back to be freed). The song, routing and tempo stay until sent anew.
     Reset,
     /// Plays any sample once through the master (the browser's preview), stopping the last preview.
-    PreviewSample(Arc<SampleData>),
+    PreviewSample {
+        sample: Arc<SampleData>,
+        /// Round and round until stopped.
+        looped: bool,
+        /// Stop after this many frames (a long sample needn't play to its end).
+        limit: Option<usize>,
+    },
     StopPreview,
     /// Removes a channel: the ones after it move up a place, and its sounds stop.
     RemoveChannel {
@@ -291,6 +297,8 @@ struct Voice {
     track: usize,
     /// Frames of silence before it starts (it begins between two steps).
     delay: usize,
+    /// Starts again from the top at its end (previews on loop).
+    looped: bool,
 }
 
 impl Voice {
@@ -562,7 +570,7 @@ impl Engine {
                     }
                 }
                 Command::Preview { channel } => self.start_voice(channel, 1.0, 0),
-                Command::PreviewSample(sample) => {
+                Command::PreviewSample { sample, looped, limit } => {
                     self.stop_preview();
                     self.claim_voice(Voice {
                         sample: Some(sample),
@@ -572,9 +580,10 @@ impl Engine {
                         fade: 1.0,
                         fading: false,
                         started: 0,
-                        remaining: None,
+                        remaining: limit.map(|frames| frames as f64),
                         track: usize::MAX,
                         delay: 0,
+                        looped,
                     });
                 }
                 Command::StopPreview => self.stop_preview(),
@@ -892,6 +901,7 @@ impl Engine {
                 remaining: Some(frames),
                 track,
                 delay,
+                looped: false,
             });
         }
     }
@@ -912,6 +922,7 @@ impl Engine {
             remaining: None,
             track: 0,
             delay,
+            looped: false,
         });
     }
 
@@ -963,6 +974,10 @@ impl Engine {
             voice.delay -= wait;
 
             for i in wait..frames {
+                if voice.looped && voice.position as usize >= length {
+                    voice.position -= length as f64;
+                }
+
                 let index = voice.position as usize;
 
                 if index >= length || voice.fade <= 0.0 {

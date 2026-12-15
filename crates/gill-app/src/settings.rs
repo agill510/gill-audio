@@ -24,6 +24,13 @@ pub struct Settings {
     pub last_folder: Option<PathBuf>,
     /// Open an effect's window when it's added to the mixer.
     pub open_effect_windows: bool,
+    /// Where Save first looks (Settings > Folders); else where a project was last saved or opened.
+    pub projects_folder: Option<PathBuf>,
+    /// The files heard last in the browser, newest first.
+    pub recent_playbacks: Vec<PathBuf>,
+    /// How many of those to keep, and how many edits the History keeps for undo.
+    pub history_playbacks: usize,
+    pub history_edits: usize,
 }
 
 impl Default for Settings {
@@ -38,6 +45,10 @@ impl Default for Settings {
             buffer_size: None,
             last_folder: None,
             open_effect_windows: true,
+            projects_folder: None,
+            recent_playbacks: Vec::new(),
+            history_playbacks: 50,
+            history_edits: 50,
         }
     }
 }

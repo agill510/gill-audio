@@ -747,17 +747,17 @@ fn clips_placed_between_steps_start_on_their_exact_frame() {
 #[test]
 fn previews_play_any_sample_and_replace_each_other() {
     let (mut handle, mut engine) = setup(120.0);
-    handle.send(Command::PreviewSample(impulse()));
+    handle.send(Command::PreviewSample { sample: impulse(), looped: false, limit: None });
     let out = render(&mut engine, 100, 64);
     assert!((out[0] - 0.8).abs() < 1e-6, "played at once, through the master, got {}", out[0]);
 
     let long = Arc::new(SampleData::from_channels("long", vec![0.5; 48_000], vec![0.5; 48_000]));
-    handle.send(Command::PreviewSample(long.clone()));
+    handle.send(Command::PreviewSample { sample: long.clone(), looped: false, limit: None });
     render(&mut engine, 1000, 256);
-    handle.send(Command::PreviewSample(impulse()));
+    handle.send(Command::PreviewSample { sample: impulse(), looped: false, limit: None });
     let out = render(&mut engine, 2000, 256);
     assert!(out[1500].abs() < 1e-6, "the long preview stopped when the next one began");
-    handle.send(Command::PreviewSample(long));
+    handle.send(Command::PreviewSample { sample: long, looped: false, limit: None });
     render(&mut engine, 1000, 256);
     handle.send(Command::StopPreview);
     let out = render(&mut engine, 2000, 256);
@@ -826,4 +826,18 @@ fn a_range_plays_and_loops_just_that_stretch() {
     handle.send(Command::Play);
     assert_eq!(hits(&render(&mut engine, 250_000, 512)), vec![0]);
     assert!(!handle.shared.is_playing());
+}
+
+#[test]
+fn previews_can_loop_and_stop_at_a_limit() {
+    let (mut handle, mut engine) = setup(120.0);
+    let short = Arc::new(SampleData::from_channels("short", vec![0.5; 1000], vec![0.5; 1000]));
+    handle.send(Command::PreviewSample { sample: short.clone(), looped: true, limit: None });
+    let out = render(&mut engine, 5000, 256);
+    assert!(out[4500].abs() > 0.3, "still going round after its end");
+
+    handle.send(Command::PreviewSample { sample: short, looped: true, limit: Some(3000) });
+    let out = render(&mut engine, 5000, 256);
+    assert!(out[2000].abs() > 0.3 && out[4000].abs() < 1e-6, "stopped at the limit");
+    handle.collect_garbage();
 }

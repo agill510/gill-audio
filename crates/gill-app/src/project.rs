@@ -198,6 +198,8 @@ pub struct Project {
     pub clips: Vec<ClipUi>,
     pub tracks: Vec<TrackUi>,
     pub mixer: Vec<MixerTrackUi>,
+    /// The takes recorded in this project (newest last), whether or not they're on the playlist.
+    pub takes: Vec<PathBuf>,
     /// Where each mixer track plays to.
     pub routing: Routing,
     /// The pattern the channel rack shows and edits.
@@ -218,6 +220,7 @@ impl Project {
             clips: Vec::new(),
             tracks: Vec::new(),
             mixer: (0..MIXER_TRACKS).map(MixerTrackUi::new).collect(),
+            takes: Vec::new(),
             routing: Routing::default(),
             current_pattern: 0,
         };
@@ -320,6 +323,12 @@ impl Project {
             muted_tracks: self.tracks.iter().map(|t| t.muted).collect(),
             track_routes: self.tracks.iter().map(|t| t.route).collect(),
         }
+    }
+
+    /// Whether a sample file is used anywhere: by a channel or a clip.
+    pub fn uses(&self, path: &std::path::Path) -> bool {
+        let is = |s: &SampleData| s.path.as_deref() == Some(path);
+        self.channels.iter().any(|c| is(&c.sample)) || self.clips.iter().any(|c| matches!(&c.kind, ClipKind::Audio(s) if is(s)))
     }
 
     /// A clip's natural length in ticks: its pattern's, or as long as the sample lasts at `tempo`.
