@@ -3,9 +3,12 @@
 
 use std::sync::Arc;
 
-use gill_engine::engine::{MAX_STEPS, STEPS_PER_BAR};
+use gill_engine::engine::{MAX_BLOCK, MAX_STEPS, STEPS_PER_BAR};
+use gill_engine::gill_dsp::convolver::{Convolver, IrSender};
+use gill_engine::gill_dsp::eq::Eq as EqEffect;
+use gill_engine::gill_dsp::{Effect, Kind};
 use gill_engine::song::{DEFAULT_TRACKS, MAX_TRACKS};
-use gill_engine::{Clip, ClipSource, Pattern, SampleData, Song};
+use gill_engine::{Clip, ClipSource, EFFECT_SLOTS, EffectBox, MASTER, MIXER_TRACKS, Pattern, SampleData, Song};
 
 pub const DEFAULT_GAIN: f32 = 0.8;
 
@@ -15,6 +18,8 @@ pub struct ChannelUi {
     pub gain: f32,
     pub pan: f32,
     pub muted: bool,
+    /// The mixer track it plays through.
+    pub route: usize,
     /// What the activity light shows, falling back slowly after each hit.
     pub level: f32,
 }
@@ -59,6 +64,92 @@ impl ClipUi {
 pub struct TrackUi {
     pub name: String,
     pub muted: bool,
+    /// The mixer track its audio clips play through.
+    pub route: usize,
+}
+
+/// An effect in a mixer slot, as the UI keeps it: its settings (the audio thread has its own copy).
+pub struct EffectUi {
+    pub kind: Kind,
+    pub values: Vec<f32>,
+    pub bypassed: bool,
+    /// For the convolver: hands it your own impulse responses, and the name of the one loaded.
+    pub ir_sender: Option<IrSender>,
+    pub custom_ir: Option<String>,
+    /// For the EQ: a copy that isn't run, only asked for its curve.
+    pub curve: Option<Box<EqEffect>>,
+    /// The EQ band being edited.
+    pub band: usize,
+    /// The readouts as shown, falling back smoothly.
+    pub meters: [f32; 3],
+}
+
+impl EffectUi {
+    /// A new effect at its default settings, and the instance for the audio thread, ready to run.
+    pub fn create(kind: Kind, sample_rate: f64) -> (Self, EffectBox) {
+        let mut ir_sender = None;
+        let mut effect: Box<dyn Effect> = if kind == Kind::Convolver {
+            let mut convolver = Convolver::new();
+            ir_sender = convolver.sender();
+            Box::new(convolver)
+        } else {
+            kind.create()
+        };
+        effect.prepare(sample_rate, MAX_BLOCK);
+        let curve = (kind == Kind::Eq).then(|| {
+            let mut eq = Box::new(EqEffect::new());
+            eq.prepare(sample_rate, MAX_BLOCK);
+            eq
+        });
+        let values = kind.params().iter().map(|p| p.default).collect();
+        (
+            Self { kind, values, bypassed: false, ir_sender, custom_ir: None, curve, band: 2, meters: [0.0, -120.0, -120.0] },
+            EffectBox(effect),
+        )
+    }
+
+    /// Changes a setting here (the caller tells the engine).
+    pub fn set(&mut self, index: usize, value: f32) {
+        if let (Some(slot), Some(info)) = (self.values.get_mut(index), self.kind.params().get(index)) {
+            *slot = value.clamp(info.min, info.max);
+
+            if let Some(curve) = self.curve.as_mut() {
+                curve.set_param(index, *slot);
+            }
+        }
+    }
+}
+
+pub struct MixerTrackUi {
+    pub name: String,
+    /// Whether the name was given by the user (or a channel); otherwise it follows the number.
+    pub named: bool,
+    pub gain: f32,
+    pub pan: f32,
+    pub muted: bool,
+    pub solo: bool,
+    pub effects: [Option<EffectUi>; EFFECT_SLOTS],
+    /// What the meter shows per side, falling back slowly.
+    pub level: [f32; 2],
+}
+
+impl MixerTrackUi {
+    fn new(index: usize) -> Self {
+        Self {
+            name: default_track_name(index),
+            named: false,
+            gain: 1.0,
+            pan: 0.0,
+            muted: false,
+            solo: false,
+            effects: Default::default(),
+            level: [0.0; 2],
+        }
+    }
+}
+
+pub fn default_track_name(index: usize) -> String {
+    if index == MASTER { "Master".into() } else { format!("Insert {index}") }
 }
 
 pub struct Project {
@@ -66,6 +157,7 @@ pub struct Project {
     pub patterns: Vec<PatternUi>,
     pub clips: Vec<ClipUi>,
     pub tracks: Vec<TrackUi>,
+    pub mixer: Vec<MixerTrackUi>,
     /// The pattern the channel rack shows and edits.
     pub current_pattern: usize,
 }
@@ -78,7 +170,14 @@ impl Default for Project {
 
 impl Project {
     pub fn new() -> Self {
-        let mut project = Self { channels: Vec::new(), patterns: Vec::new(), clips: Vec::new(), tracks: Vec::new(), current_pattern: 0 };
+        let mut project = Self {
+            channels: Vec::new(),
+            patterns: Vec::new(),
+            clips: Vec::new(),
+            tracks: Vec::new(),
+            mixer: (0..MIXER_TRACKS).map(MixerTrackUi::new).collect(),
+            current_pattern: 0,
+        };
         project.add_pattern();
 
         for _ in 0..DEFAULT_TRACKS {
@@ -93,7 +192,7 @@ impl Project {
             return false;
         }
 
-        self.tracks.push(TrackUi { name: format!("Track {}", self.tracks.len() + 1), muted: false });
+        self.tracks.push(TrackUi { name: format!("Track {}", self.tracks.len() + 1), muted: false, route: MASTER });
         true
     }
 
@@ -115,6 +214,11 @@ impl Project {
     pub fn pattern_mut(&mut self) -> &mut PatternUi {
         let index = self.current_pattern.min(self.patterns.len() - 1);
         &mut self.patterns[index]
+    }
+
+    /// The first insert no channel plays through (and nobody has named), for a new channel.
+    pub fn free_insert(&self) -> Option<usize> {
+        (1..self.mixer.len()).find(|&i| !self.mixer[i].named && self.channels.iter().all(|c| c.route != i))
     }
 
     pub fn add_channel(&mut self, channel: ChannelUi) {
@@ -171,6 +275,7 @@ impl Project {
                 })
                 .collect(),
             muted_tracks: self.tracks.iter().map(|t| t.muted).collect(),
+            track_routes: self.tracks.iter().map(|t| t.route).collect(),
         }
     }
 
@@ -199,7 +304,7 @@ mod tests {
 
     fn channel(name: &str) -> ChannelUi {
         let sample = Arc::new(SampleData::from_channels(name, vec![0.0; 10], vec![0.0; 10]));
-        ChannelUi { name: name.into(), sample, gain: DEFAULT_GAIN, pan: 0.0, muted: false, level: 0.0 }
+        ChannelUi { name: name.into(), sample, gain: DEFAULT_GAIN, pan: 0.0, muted: false, route: MASTER, level: 0.0 }
     }
 
     #[test]
@@ -228,6 +333,28 @@ mod tests {
         assert!(song.is_track_muted(2) && !song.is_track_muted(1));
         assert_eq!(project.end(), 32);
         assert_eq!(project.tracks.len(), DEFAULT_TRACKS);
+    }
+
+    #[test]
+    fn new_channels_find_a_free_insert() {
+        let mut project = Project::new();
+        assert_eq!(project.free_insert(), Some(1));
+        let mut kick = channel("kick");
+        kick.route = 1;
+        project.add_channel(kick);
+        project.mixer[2].named = true; // named by the user: taken
+        assert_eq!(project.free_insert(), Some(3));
+        project.tracks[4].route = 3;
+        assert_eq!(project.song().track_route(4), 3);
+    }
+
+    #[test]
+    fn effect_settings_reach_the_curve() {
+        let (mut eq, _) = EffectUi::create(Kind::Eq, 48_000.0);
+        let flat = eq.curve.as_ref().unwrap().response_db(400.0);
+        eq.set(gill_engine::gill_dsp::eq::p::BELL1 + 2, 6.0);
+        let boosted = eq.curve.as_ref().unwrap().response_db(400.0);
+        assert!(flat.abs() < 0.01 && (boosted - 6.0).abs() < 0.1, "{flat} {boosted}");
     }
 
     #[test]

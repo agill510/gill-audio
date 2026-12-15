@@ -107,3 +107,130 @@ pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     let mix = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
     Color32::from_rgb(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()))
 }
+
+/// The plugins' knob: a ring with the value in blue (from the centre for settings that go both
+/// ways), a dark cap with a pointer, the name above and the value below. Drag up or down (Shift
+/// for fine), scroll, or double-click to reset. Returns the new value when it changes.
+pub fn knob(ui: &mut egui::Ui, id: egui::Id, info: &gill_engine::gill_dsp::ParamInfo, value: f32, enabled: bool) -> Option<f32> {
+    const WIDTH: f32 = 84.0;
+    const DIAL: f32 = 52.0;
+    let (rect, _) = ui.allocate_exact_size(vec2(WIDTH, 104.0), Sense::hover());
+    let painter = ui.painter_at(rect);
+    let dial = Rect::from_center_size(egui::pos2(rect.center().x, rect.top() + 26.0 + DIAL * 0.5), vec2(DIAL, DIAL));
+    let response = ui.interact(dial.expand(6.0), id, if enabled { Sense::click_and_drag() } else { Sense::hover() });
+    let mut position = info.to_normalized(value);
+    let mut changed = None;
+
+    if response.dragged() {
+        let fine = ui.input(|i| i.modifiers.shift);
+        position = (position - response.drag_delta().y / if fine { 600.0 } else { 160.0 }).clamp(0.0, 1.0);
+        changed = Some(info.from_normalized(position));
+    }
+
+    if response.hovered() && enabled {
+        let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+
+        if scroll != 0.0 {
+            position = (position + scroll / 600.0).clamp(0.0, 1.0);
+            changed = Some(info.from_normalized(position));
+        }
+    }
+
+    if response.double_clicked() {
+        changed = Some(info.default);
+    }
+
+    // A choice moves in whole steps: only report actual changes.
+    let changed = changed.filter(|v| (v - value).abs() > f32::EPSILON);
+    let shown = changed.unwrap_or(value);
+    let position = info.to_normalized(shown);
+    let active = enabled && (response.hovered() || response.dragged());
+    let center = dial.center();
+    let radius = DIAL * 0.5;
+
+    // The ring runs 270°, from bottom-left round to bottom-right.
+    let angle = |p: f32| std::f32::consts::PI * (0.75 + 1.5 * p);
+    let arc = |from: f32, to: f32, r: f32| -> Vec<egui::Pos2> {
+        let steps = ((to - from).abs() * 48.0).ceil().max(2.0) as usize;
+        (0..=steps).map(|k| from + (to - from) * k as f32 / steps as f32).map(|a| center + r * vec2(a.cos(), a.sin())).collect()
+    };
+    painter.add(egui::Shape::line(arc(angle(0.0), angle(1.0), radius), Stroke::new(3.0, LINE_BRIGHT)));
+    let bipolar = info.min < 0.0 && info.max > 0.0 && !info.is_discrete();
+    let from = if bipolar { info.to_normalized(0.0) } else { 0.0 };
+
+    if (position - from).abs() > 1e-3 {
+        let color = if !enabled {
+            TEXT_FAINT
+        } else if active {
+            ACCENT_BRIGHT
+        } else {
+            ACCENT
+        };
+        painter.add(egui::Shape::line(arc(angle(from.min(position)), angle(from.max(position)), radius), Stroke::new(3.0, color)));
+    }
+
+    painter.circle_filled(center, radius - 7.0, if active { RAISED } else { PANEL });
+    painter.circle_stroke(center, radius - 7.0, Stroke::new(1.0, LINE_BRIGHT));
+    let a = angle(position);
+    let pointer = vec2(a.cos(), a.sin());
+    painter.line_segment(
+        [center + pointer * (radius - 19.0), center + pointer * (radius - 10.0)],
+        Stroke::new(2.5, if enabled { TEXT } else { TEXT_FAINT }),
+    );
+
+    painter.text(
+        egui::pos2(rect.center().x, rect.top() + 8.0),
+        egui::Align2::CENTER_CENTER,
+        theme::caption(info.name),
+        mono(10.0),
+        if enabled { TEXT_DIM } else { TEXT_FAINT },
+    );
+    painter.text(
+        egui::pos2(rect.center().x, rect.bottom() - 9.0),
+        egui::Align2::CENTER_CENTER,
+        info.format(shown),
+        sans_medium(13.0),
+        if enabled { TEXT } else { TEXT_FAINT },
+    );
+
+    if enabled {
+        response.on_hover_text("Drag up or down · Shift for fine · double-click to reset");
+    }
+
+    changed
+}
+
+/// A vertical level bar: `fill` is 0..1 from the bottom (or from the top when `from_top`).
+pub fn level_bar(painter: &egui::Painter, rect: Rect, fill: f32, color: Color32, from_top: bool) {
+    painter.rect_filled(rect, CornerRadius::same(3), LINE);
+    let height = rect.height() * fill.clamp(0.0, 1.0);
+
+    if height > 0.5 {
+        let bar = if from_top {
+            Rect::from_min_size(rect.min, vec2(rect.width(), height))
+        } else {
+            Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - height), rect.max)
+        };
+        painter.rect_filled(bar, CornerRadius::same(3), color);
+    }
+}
+
+/// Where a level in dBFS sits on a meter that shows -60..+6 dB.
+pub fn meter_position(db: f32) -> f32 {
+    ((db + 60.0) / 66.0).clamp(0.0, 1.0)
+}
+
+pub fn gain_to_db(gain: f32) -> f32 {
+    20.0 * gain.max(1e-6).log10()
+}
+
+/// A fader's gain as people read it: "+1.2 dB", "-6.0 dB", "-inf".
+pub fn gain_text(gain: f32) -> String {
+    if gain < 1e-4 {
+        return "\u{2212}\u{221e} dB".into();
+    }
+
+    let db = gain_to_db(gain);
+    let db = if db.abs() < 0.05 { 0.0 } else { db };
+    format!("{}{db:.1} dB", if db > 0.0 { "+" } else { "" }).replace('-', "\u{2212}")
+}

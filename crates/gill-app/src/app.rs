@@ -1,5 +1,7 @@
 //! The main window: the transport bar on top, then the playlist or the channel rack.
 
+mod effects;
+mod mixer;
 mod playlist;
 mod rack;
 
@@ -11,7 +13,8 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align2, CornerRadius, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use gill_engine::engine::{MAX_CHANNELS, MAX_TEMPO, MIN_TEMPO, PlayMode, STEPS_PER_BAR, STEPS_PER_BEAT};
-use gill_engine::{Command, SampleData};
+use gill_engine::gill_dsp::convolver::PreparedIr;
+use gill_engine::{Command, MASTER, SampleData};
 
 use crate::audio::Output;
 use crate::project::{ChannelUi, ClipKind, ClipUi, DEFAULT_GAIN, Project};
@@ -24,6 +27,7 @@ const AUDIO_EXTENSIONS: &[&str] = &["wav", "aif", "aiff", "flac", "mp3", "ogg", 
 enum View {
     Playlist,
     Rack,
+    Mixer,
 }
 
 /// Where a file being loaded is going.
@@ -36,8 +40,20 @@ enum Destination {
 }
 
 enum Loaded {
-    Sample { destination: Destination, sample: SampleData },
-    Failed { file: String, error: String },
+    Sample {
+        destination: Destination,
+        sample: SampleData,
+    },
+    /// An impulse response for the convolver in this mixer slot.
+    Ir {
+        track: usize,
+        slot: usize,
+        ir: Arc<PreparedIr>,
+    },
+    Failed {
+        file: String,
+        error: String,
+    },
 }
 
 pub struct GillApp {
@@ -62,6 +78,10 @@ pub struct GillApp {
     song_dirty: bool,
     /// Waveform outlines of the samples on the playlist, by sample.
     overviews: HashMap<usize, Arc<Vec<f32>>>,
+    /// Effect windows open, by mixer track and slot (the last drawn on top).
+    open_effects: Vec<(usize, usize)>,
+    /// An effect window to bring to the front.
+    focus_effect: Option<(usize, usize)>,
 }
 
 impl GillApp {
@@ -86,6 +106,8 @@ impl GillApp {
             playlist: playlist::PlaylistState::default(),
             song_dirty: true,
             overviews: HashMap::new(),
+            open_effects: Vec::new(),
+            focus_effect: None,
         };
 
         app.send(Command::SetTempo(app.tempo));
@@ -215,14 +237,23 @@ impl GillApp {
                         }
                         Destination::Channel(_) if self.project.channels.len() < MAX_CHANNELS => {
                             let index = self.project.channels.len();
+                            // Each new channel gets an insert of its own, named after it, while there are free ones.
+                            let route = self.project.free_insert().unwrap_or(MASTER);
+
+                            if route != MASTER {
+                                self.project.mixer[route].name = sample.name.clone();
+                            }
+
                             self.project.add_channel(ChannelUi {
                                 name: sample.name.clone(),
                                 sample: sample.clone(),
                                 gain: DEFAULT_GAIN,
                                 pan: 0.0,
                                 muted: false,
+                                route,
                                 level: 0.0,
                             });
+                            self.send(Command::SetChannelRoute { channel: index, track: route });
                             self.send(Command::SetSample { channel: index, sample: Some(sample) });
                             self.send(Command::SetChannelGain { channel: index, gain: DEFAULT_GAIN });
                             self.send(Command::SetChannelPan { channel: index, pan: 0.0 });
@@ -241,6 +272,7 @@ impl GillApp {
                         Destination::Channel(_) => {}
                     }
                 }
+                Loaded::Ir { track, slot, ir } => self.receive_ir(track, slot, ir),
                 Loaded::Failed { file, error } => self.say(format!("Couldn't load {file}: {error}")),
             }
         }
@@ -272,6 +304,7 @@ impl eframe::App for GillApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.output.handle.collect_garbage();
+        self.collect_effect_garbage();
         self.receive_loaded();
 
         if self.output.has_failed() && self.output.problem.is_none() {
@@ -300,6 +333,15 @@ impl eframe::App for GillApp {
             if key(egui::Key::F6) {
                 self.view = View::Rack;
             }
+
+            if key(egui::Key::F9) {
+                self.view = View::Mixer;
+            }
+
+            // Escape closes the effect window opened last.
+            if !self.open_effects.is_empty() && key(egui::Key::Escape) {
+                self.open_effects.pop();
+            }
         }
 
         // Files dropped on the playlist become audio clips there; anywhere else, new channels.
@@ -326,6 +368,14 @@ impl eframe::App for GillApp {
             channel.level = peak.min(1.0).max(channel.level * 0.85);
         }
 
+        for (i, track) in self.project.mixer.iter_mut().enumerate() {
+            let peak = self.output.handle.shared.take_track_peak(i);
+
+            for (level, peak) in track.level.iter_mut().zip(peak) {
+                *level = peak.min(2.0).max(*level * 0.88);
+            }
+        }
+
         egui::Panel::top("transport")
             .exact_size(64.0)
             .frame(egui::Frame::new().fill(BACKGROUND).inner_margin(egui::Margin::symmetric(20, 0)))
@@ -341,8 +391,11 @@ impl eframe::App for GillApp {
             |ui| match self.view {
                 View::Rack => self.channel_rack(ui),
                 View::Playlist => self.playlist_view(ui),
+                View::Mixer => self.mixer_view(ui),
             },
         );
+
+        self.effect_windows(&ctx);
 
         if self.song_dirty {
             self.song_dirty = false;
@@ -353,7 +406,9 @@ impl eframe::App for GillApp {
         // Full frame rate only while something moves (the playhead, the lights, loading, a drag);
         // otherwise once a second, enough for the CPU meter and messages, so an idle window costs
         // next to nothing. (Mouse and keyboard input still redraw at once.)
-        let lights_on = self.project.channels.iter().any(|c| c.level > 0.01);
+        let lights_on = self.project.channels.iter().any(|c| c.level > 0.01)
+            || self.project.mixer.iter().any(|t| t.level[0].max(t.level[1]) > 0.001)
+            || !self.open_effects.is_empty() && self.project.mixer.iter().any(|t| t.level[0] > 0.0);
 
         if self.playing || lights_on || self.loading > 0 {
             ctx.request_repaint_after(Duration::from_millis(16));
@@ -513,6 +568,10 @@ impl GillApp {
                 self.view = View::Rack;
             }
 
+            if chip(ui, "MIXER", self.view == View::Mixer).on_hover_text("The mixer and its effects (F9)").clicked() {
+                self.view = View::Mixer;
+            }
+
             // Right side: load.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (meter, _) = ui.allocate_exact_size(vec2(96.0, 34.0), Sense::hover());
@@ -551,6 +610,7 @@ impl GillApp {
             View::Playlist => {
                 "Click to paint · drag to move · drag the end to resize · right-click to delete · drop audio files to add clips"
             }
+            View::Mixer => "Click an empty slot to add an effect · click an effect to open it · right-click for more",
         };
         let text = if self.loading > 0 {
             format!("Loading {} sample{}…", self.loading, if self.loading == 1 { "" } else { "s" })

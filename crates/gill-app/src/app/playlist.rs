@@ -532,6 +532,37 @@ impl GillApp {
                 if t.muted { TEXT_DIM } else { TEXT },
             );
 
+            // The rest of the header: right-click to choose the mixer track its audio plays through.
+            let name_area = Rect::from_min_max(pos2(light.right(), row.top()), row.max).intersect(headers);
+
+            if name_area.is_positive() {
+                let response = ui.interact(name_area, ui.scope_id().with(("track-name", track)), Sense::click());
+                let route = t.route;
+                let mut chosen = None;
+
+                if route != gill_engine::MASTER {
+                    painter.text(
+                        pos2(row.right() - 10.0, row.center().y),
+                        Align2::RIGHT_CENTER,
+                        format!("\u{2192}{route}"),
+                        mono(10.0),
+                        ACCENT_BRIGHT,
+                    );
+                }
+
+                super::rack::route_menu(&response, &self.project.mixer, route, |track| chosen = Some(track));
+                response.on_hover_text(format!(
+                    "Audio clips here play through: {}\nClick to choose a mixer track",
+                    self.project.mixer[route].name
+                ));
+
+                if let Some(track_route) = chosen {
+                    self.project.tracks[track].route = track_route;
+                    self.song_dirty = true;
+                }
+            }
+
+            let t = &self.project.tracks[track];
             let visible = light.intersect(headers);
 
             if visible.is_positive() {

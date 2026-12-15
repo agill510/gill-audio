@@ -1391,6 +1391,7 @@ dependencies = [
 name = "gill-engine"
 version = "0.1.0"
 dependencies = [
+ "gill-dsp",
  "hound",
  "rtrb",
  "rubato",

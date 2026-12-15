@@ -4,10 +4,10 @@ A minimal DAW for recording and making beats. Fast and small, with its own set o
 third-party plugins: you bring your own samples. Written in Rust.
 
 **Status: early.** Working now: the transport, the metronome, the channel rack (a step sequencer
-playing your samples, one pattern or many) and the playlist (patterns and audio clips arranged on
-tracks into a song). The sound processing of eight effects is written and tested (below); their
-windows, and the mixer they'll sit in, are next. Then: playlist, recording, piano roll, WAV/MP3
-export, and AG-Tune built in as a vocal tuner.
+playing your samples, one pattern or many), the playlist (patterns and audio clips arranged on
+tracks into a song) and the mixer (a master and 32 inserts, each with eight slots for the eight
+built-in effects below). Next: recording, piano roll, saving projects, WAV/MP3 export, and AG-Tune
+built in as a vocal tuner.
 
 ## Effects
 
@@ -90,7 +90,10 @@ Like FL Studio: make patterns in the channel rack, arrange them on the playlist.
 | **Song position** | Click or drag on the playlist's ruler to set where the song plays from. |
 | **Tracks** | 20 to start, **+ Track** for more (up to 125). The light mutes a track. |
 | **PAT / SONG** | Play the chosen pattern on repeat, or the whole playlist. |
-| **Keys** | Space: play/stop. L: pattern/song. F5: playlist. F6: channel rack. |
+| **Mixer** | **MIXER** (or F9). Each new channel gets an insert of its own, named after it; every insert plays into the master. Strips: eight effect slots, pan, fader (double-click for 0 dB), meter, **M**ute and **S**olo. Right-click a strip's name to rename it. |
+| **Routing** | The small box after a channel's pan shows its insert (M is the master): click to choose another. Click a playlist track's name to choose where its audio clips play. |
+| **Effects** | Click an empty slot to add one; click an effect to open its window. The light bypasses it. Right-click to move it up or down, replace or remove it. Escape closes the window in front. |
+| **Keys** | Space: play/stop. L: pattern/song. F5: playlist. F6: channel rack. F9: mixer. |
 | **BPM** | Drag up or down; double-click to type a tempo, or to reset it to 140. |
 | **Click** | The metronome. |
 | **Channel name** | Click to hear the sample. Right-click to paint it on the playlist, replace it or remove the channel. |
@@ -102,7 +105,7 @@ Like FL Studio: make patterns in the channel rack, arrange them on the playlist.
 
 ```
 crates/gill-dsp      the effects (shared with the AG plugins). No UI.
-crates/gill-engine   the audio engine: transport, sequencer, sampler, sample loading. No UI.
+crates/gill-engine   the audio engine: transport, sequencer, sampler, mixer, sample loading. No UI.
 crates/gill-app      the app: window and controls (egui), audio output (cpal).
 scripts/             building the macOS app
 ```
@@ -113,6 +116,9 @@ scripts/             building the macOS app
   checks that rendering audio performs no memory allocation at all.
 - **Sample-accurate.** Every step lands on its exact frame, at any tempo and any buffer size (tested).
 - **Light when idle.** The window redraws at full rate only while something moves; otherwise once a second.
+  A mixer track does no work while nothing plays through it (once its effects' tails have died away).
+- **Not yet:** delay compensation. The limiter (1.5 ms), saturator (1 ms) and convolver (5 ms) run
+  slightly behind; on one track that doesn't matter, across parallel tracks it can shift timing a touch.
 - Samples are decoded with [Symphonia](https://github.com/pdeljanov/Symphonia) and converted to the
   output's sample rate with [Rubato](https://github.com/HEnquist/rubato) when they load.
 

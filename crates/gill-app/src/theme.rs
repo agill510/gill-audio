@@ -116,6 +116,8 @@ pub fn install(ctx: &egui::Context) {
         v.widgets.active.bg_stroke = Stroke::new(1.0, ACCENT);
         v.widgets.active.fg_stroke = Stroke::new(1.0, TEXT);
         v.widgets.open = v.widgets.active;
+        // Also the title bar of the window in front: a lift, not a blue band.
+        v.widgets.open.weak_bg_fill = RAISED;
 
         for w in
             [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open]

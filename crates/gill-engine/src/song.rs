@@ -64,11 +64,17 @@ pub struct Song {
     pub patterns: Vec<Pattern>,
     pub clips: Vec<Clip>,
     pub muted_tracks: Vec<bool>,
+    /// The mixer track each playlist track's audio clips play through (missing: the master).
+    pub track_routes: Vec<usize>,
 }
 
 impl Song {
     pub fn is_track_muted(&self, track: usize) -> bool {
         self.muted_tracks.get(track).copied().unwrap_or(false)
+    }
+
+    pub fn track_route(&self, track: usize) -> usize {
+        self.track_routes.get(track).copied().unwrap_or(crate::mixer::MASTER)
     }
 
     /// Where song playback loops: the end of the last clip, rounded up to a whole bar (at least one bar).

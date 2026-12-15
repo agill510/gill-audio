@@ -40,6 +40,12 @@ const TIME_GLIDE_MS: f64 = 120.0;
 /// 100 % feedback keeps repeating for a long time, but never builds up.
 const MAX_FEEDBACK: f32 = 0.98;
 
+/// A note's length (by its index in the Note choice) in milliseconds at `bpm`.
+pub fn note_ms(note: f32, bpm: f64) -> f64 {
+    let note = (note.round().max(0.0) as usize).min(NOTE_BEATS.len() - 1);
+    NOTE_BEATS[note] * 60_000.0 / bpm.max(1.0)
+}
+
 pub struct Delay {
     values: [f32; 9],
     sample_rate: f64,
@@ -79,12 +85,7 @@ impl Delay {
 
     /// The delay time in milliseconds: the note at the current tempo when synced.
     pub fn time_ms(&self) -> f64 {
-        if self.values[p::SYNC] >= 0.5 {
-            let note = (self.values[p::NOTE].round() as usize).min(NOTE_BEATS.len() - 1);
-            NOTE_BEATS[note] * 60_000.0 / self.tempo
-        } else {
-            self.values[p::TIME] as f64
-        }
+        if self.values[p::SYNC] >= 0.5 { note_ms(self.values[p::NOTE], self.tempo) } else { self.values[p::TIME] as f64 }
     }
 
     fn update(&mut self) {

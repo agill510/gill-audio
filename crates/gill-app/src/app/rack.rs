@@ -1,11 +1,11 @@
 //! The channel rack: a row per channel, with the current pattern's steps.
 
 use eframe::egui::{self, Align2, Color32, CornerRadius, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
-use gill_engine::Command;
 use gill_engine::engine::{PlayMode, STEPS_PER_BAR, STEPS_PER_BEAT};
+use gill_engine::{Command, MASTER};
 
 use super::GillApp;
-use crate::project::DEFAULT_GAIN;
+use crate::project::{DEFAULT_GAIN, MixerTrackUi, default_track_name};
 use crate::theme::{self, *};
 use crate::widgets::{chip, elide, lerp_color, mini_slider, pan_text};
 
@@ -15,6 +15,7 @@ const LIGHT_WIDTH: f32 = 18.0;
 const NAME_WIDTH: f32 = 168.0;
 const FADER_WIDTH: f32 = 64.0;
 const PAN_WIDTH: f32 = 44.0;
+const ROUTE_WIDTH: f32 = 38.0;
 const STEP_WIDTH: f32 = 24.0;
 const STEP_GAP: f32 = 3.0;
 const GROUP_GAP: f32 = 9.0;
@@ -29,6 +30,7 @@ enum Action {
     Replace(usize),
     Remove(usize),
     ToPlaylist(usize),
+    Route(usize, usize),
 }
 
 impl GillApp {
@@ -125,8 +127,19 @@ impl GillApp {
                 self.playlist.brush = Some(crate::project::ClipKind::Audio(sample));
                 self.view = super::View::Playlist;
             }
+            Action::Route(i, track) => {
+                self.project.channels[i].route = track;
+                self.send(Command::SetChannelRoute { channel: i, track });
+            }
             Action::Remove(i) => {
+                let route = self.project.channels[i].route;
                 self.project.remove_channel(i);
+
+                // An insert named after the channel goes back to its number once nothing plays through it.
+                if route != MASTER && !self.project.mixer[route].named && self.project.channels.iter().all(|c| c.route != route) {
+                    self.project.mixer[route].name = default_track_name(route);
+                }
+
                 self.send(Command::RemoveChannel { channel: i });
                 self.song_dirty = true;
             }
@@ -137,7 +150,7 @@ impl GillApp {
         let steps = self.project.pattern().length;
         let groups = steps.div_ceil(STEPS_PER_BEAT);
         let grid_width = steps as f32 * (STEP_WIDTH + STEP_GAP) + (groups - 1) as f32 * (GROUP_GAP - STEP_GAP);
-        let width = LIGHT_WIDTH + 8.0 + NAME_WIDTH + 12.0 + FADER_WIDTH + 10.0 + PAN_WIDTH + 18.0 + grid_width;
+        let width = LIGHT_WIDTH + 8.0 + NAME_WIDTH + 12.0 + FADER_WIDTH + 10.0 + PAN_WIDTH + 10.0 + ROUTE_WIDTH + 18.0 + grid_width;
         let (row, _) = ui.allocate_exact_size(vec2(width, ROW_HEIGHT), Sense::hover());
         let painter = ui.painter_at(row.expand(2.0));
         let channel = &self.project.channels[index];
@@ -230,7 +243,24 @@ impl GillApp {
             actions.push(Action::SetPan(index, value));
         }
 
-        x += PAN_WIDTH + 18.0;
+        x += PAN_WIDTH + 10.0;
+
+        // The mixer track it plays through: click to choose.
+        let route_rect = Rect::from_min_size(pos2(x, row.top() + 4.0), vec2(ROUTE_WIDTH, ROW_HEIGHT - 8.0));
+        let route = self.project.channels[index].route;
+        let response = ui.interact(route_rect, ui.scope_id().with(("route", index)), Sense::click());
+        painter.rect_filled(route_rect, CornerRadius::same(4), if response.hovered() { RAISED } else { BACKGROUND });
+        painter.rect_stroke(route_rect, CornerRadius::same(4), Stroke::new(1.0, LINE_BRIGHT), StrokeKind::Inside);
+        painter.text(
+            route_rect.center(),
+            Align2::CENTER_CENTER,
+            if route == MASTER { "M".into() } else { format!("{route}") },
+            mono_bold(11.0),
+            if route == MASTER { TEXT_DIM } else { ACCENT_BRIGHT },
+        );
+        route_menu(&response, &self.project.mixer, route, |track| actions.push(Action::Route(index, track)));
+        response.on_hover_text(format!("Plays through: {}\nClick to choose a mixer track", self.project.mixer[route].name));
+        x += ROUTE_WIDTH + 18.0;
 
         // Steps, in groups of four (a beat), alternate beats a shade apart.
         let pointer = ui.input(|i| i.pointer.interact_pos());
@@ -279,4 +309,21 @@ impl GillApp {
             x += STEP_WIDTH + STEP_GAP;
         }
     }
+}
+
+/// A menu of the mixer's tracks, opened by clicking `response`; `choose` gets the one picked.
+pub(super) fn route_menu(response: &egui::Response, mixer: &[MixerTrackUi], current: usize, mut choose: impl FnMut(usize)) {
+    egui::Popup::menu(response).show(|ui| {
+        ui.label(egui::RichText::new(theme::caption("Play through")).font(mono(10.5)).color(TEXT_DIM));
+        egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+            for (i, track) in mixer.iter().enumerate() {
+                let label = if i == MASTER { track.name.clone() } else { format!("{i:>2}  {}", track.name) };
+
+                if ui.selectable_label(i == current, label).clicked() {
+                    choose(i);
+                    ui.close();
+                }
+            }
+        });
+    });
 }

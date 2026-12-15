@@ -8,7 +8,8 @@ use std::sync::Arc;
 use std::cell::RefCell;
 
 use gill_engine::engine::{self, Command, MAX_STEPS, PlayMode, STEPS_PER_BAR};
-use gill_engine::{Clip, ClipSource, Engine, EngineHandle, Pattern, SampleData, Song};
+use gill_engine::gill_dsp::{Effect, ParamInfo, Unit};
+use gill_engine::{Clip, ClipSource, EffectBox, Engine, EngineHandle, MASTER, Pattern, SampleData, Song};
 
 // Counts allocations and frees made on a thread while it is being watched.
 struct CountingAllocator;
@@ -348,7 +349,7 @@ fn song(clips: Vec<Clip>, muted_tracks: Vec<bool>) -> Arc<Song> {
     let mut pattern = Pattern::new(STEPS_PER_BAR);
     pattern.steps = vec![[false; MAX_STEPS]];
     pattern.steps[0][0] = true;
-    Arc::new(Song { patterns: vec![pattern], clips, muted_tracks })
+    Arc::new(Song { patterns: vec![pattern], clips, muted_tracks, ..Song::default() })
 }
 
 fn pattern_clip(track: usize, start: u64, length: u64) -> Clip {
@@ -449,4 +450,201 @@ fn editing_the_song_while_playing_allocates_nothing_on_the_audio_thread() {
     }
 
     assert_eq!(events, 0, "the audio thread allocated or freed memory");
+}
+
+// ---------------------------------------------------------------------------------------------
+// The mixer
+
+/// A test effect: a fixed gain, and an echo of the input `delay` frames later (0: no echo).
+struct TestEffect {
+    gain: f32,
+    delay: usize,
+    line: Vec<[f32; 2]>,
+    position: usize,
+}
+
+static TEST_PARAMS: [ParamInfo; 1] = [ParamInfo::new("gain", "Gain", 0.0, 4.0, 1.0, Unit::None)];
+
+impl TestEffect {
+    fn boxed(gain: f32, delay: usize) -> Option<EffectBox> {
+        Some(EffectBox(Box::new(TestEffect { gain, delay, line: vec![[0.0; 2]; delay.max(1)], position: 0 })))
+    }
+}
+
+impl Effect for TestEffect {
+    fn params(&self) -> &'static [ParamInfo] {
+        &TEST_PARAMS
+    }
+
+    fn prepare(&mut self, _sample_rate: f64, _max_block: usize) {}
+
+    fn reset(&mut self) {}
+
+    fn set_param(&mut self, _index: usize, value: f32) {
+        self.gain = value;
+    }
+
+    fn param(&self, _index: usize) -> f32 {
+        self.gain
+    }
+
+    fn meter(&self, index: usize) -> f32 {
+        if index == 0 { self.gain } else { 0.0 }
+    }
+
+    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+            let (dry_l, dry_r) = (*l * self.gain, *r * self.gain);
+
+            if self.delay > 0 {
+                let [el, er] = self.line[self.position];
+                self.line[self.position] = [*l, *r];
+                self.position = (self.position + 1) % self.delay;
+                *l = dry_l + el;
+                *r = dry_r + er;
+            } else {
+                *l = dry_l;
+                *r = dry_r;
+            }
+        }
+    }
+}
+
+/// An impulse on channel 0 at step 0, routed to `track`.
+fn one_hit(track: usize) -> (EngineHandle, Engine) {
+    let (mut handle, engine) = setup(120.0);
+    handle.send(Command::SetSample { channel: 0, sample: Some(impulse()) });
+    handle.send(Command::SetChannelGain { channel: 0, gain: 1.0 });
+    handle.send(Command::SetChannelRoute { channel: 0, track });
+    set_step(&mut handle, 0, 0, true);
+    (handle, engine)
+}
+
+#[test]
+fn channels_play_through_their_mixer_track() {
+    let (mut handle, mut engine) = one_hit(3);
+    handle.send(Command::SetTrackGain { track: 3, gain: 0.5 });
+    handle.send(Command::SetTrackGain { track: MASTER, gain: 0.5 });
+    handle.send(Command::Play);
+    let out = render(&mut engine, 1000, 256);
+    assert!((out[0] - 0.25).abs() < 1e-6, "insert and master gain both apply, got {}", out[0]);
+    assert!(handle.shared.take_track_peak(3)[0] > 0.49, "the insert's meter saw the hit");
+    assert!((handle.shared.take_master_peak()[0] - 0.25).abs() < 1e-6);
+    assert_eq!(handle.shared.take_track_peak(4), [0.0, 0.0], "other inserts stay quiet");
+}
+
+#[test]
+fn track_mute_and_solo() {
+    // Channel 0 to insert 1, channel 1 to insert 2, both hitting on step 0.
+    let (mut handle, mut engine) = one_hit(1);
+    handle.send(Command::SetSample { channel: 1, sample: Some(impulse()) });
+    handle.send(Command::SetChannelGain { channel: 1, gain: 0.5 });
+    handle.send(Command::SetChannelRoute { channel: 1, track: 2 });
+    set_step(&mut handle, 1, 0, true);
+
+    let first_frame = |handle: &mut EngineHandle, engine: &mut Engine| {
+        handle.send(Command::Stop);
+        handle.send(Command::Play);
+        render(engine, 1000, 256)[0]
+    };
+
+    assert!((first_frame(&mut handle, &mut engine) - 1.5).abs() < 1e-6);
+    handle.send(Command::SetTrackMute { track: 1, muted: true });
+    assert!((first_frame(&mut handle, &mut engine) - 0.5).abs() < 1e-6, "a muted insert is silent");
+    handle.send(Command::SetTrackMute { track: 1, muted: false });
+    handle.send(Command::SetTrackSolo { track: 1, solo: true });
+    assert!((first_frame(&mut handle, &mut engine) - 1.0).abs() < 1e-6, "soloing silences the other inserts");
+    handle.send(Command::SetTrackSolo { track: 1, solo: false });
+    assert!((first_frame(&mut handle, &mut engine) - 1.5).abs() < 1e-6);
+}
+
+#[test]
+fn effects_run_in_order_and_can_be_bypassed() {
+    let (mut handle, mut engine) = one_hit(1);
+    handle.send(Command::SetEffect { track: 1, slot: 0, effect: TestEffect::boxed(2.0, 0) });
+    handle.send(Command::SetEffect { track: 1, slot: 5, effect: TestEffect::boxed(0.25, 0) });
+    handle.send(Command::Play);
+    assert!((render(&mut engine, 100, 64)[0] - 0.5).abs() < 1e-6);
+    assert!((handle.shared.effect_meter(1, 5, 0) - 0.25).abs() < 1e-6, "effects report their readouts");
+
+    handle.send(Command::SetEffectBypass { track: 1, slot: 5, bypassed: true });
+    handle.send(Command::SetEffectParam { track: 1, slot: 0, index: 0, value: 3.0 });
+    handle.send(Command::Stop);
+    handle.send(Command::Play);
+    assert!((render(&mut engine, 100, 64)[0] - 3.0).abs() < 1e-6, "bypassed, and the first one's setting changed");
+
+    handle.send(Command::SetEffect { track: 1, slot: 0, effect: None });
+    handle.send(Command::Stop);
+    handle.send(Command::Play);
+    assert!((render(&mut engine, 100, 64)[0] - 1.0).abs() < 1e-6, "an emptied slot passes the sound through");
+    handle.collect_garbage();
+}
+
+#[test]
+fn effect_tails_ring_on_after_the_input_stops() {
+    // An echo a second (48000 frames) after the hit: the track must keep running to play it, and its
+    // repeats every second after that while they're loud enough.
+    let (mut handle, mut engine) = one_hit(2);
+    handle.send(Command::SetEffect { track: 2, slot: 0, effect: TestEffect::boxed(1.0, 48_000) });
+    handle.send(Command::SetTempo(60.0)); // a bar lasts 4 s, so the pattern doesn't hit again soon
+    handle.send(Command::Play);
+    let out = render(&mut engine, 50_000, 512);
+    assert_eq!(hits(&out), vec![0, 48_000]);
+}
+
+#[test]
+fn playlist_tracks_route_their_audio_clips() {
+    let (mut handle, mut engine) = setup(120.0);
+    let clip = Clip { track: 4, start: 0, length: 1, offset: 0, source: ClipSource::Audio(impulse()) };
+    let mut track_routes = vec![MASTER; 5];
+    track_routes[4] = 7;
+    handle.send(Command::SetSong(Arc::new(Song { clips: vec![clip], track_routes, ..Song::default() })));
+    handle.send(Command::SetTrackGain { track: 7, gain: 0.5 });
+    handle.send(Command::SetMode(PlayMode::Song));
+    handle.send(Command::Play);
+    let out = render(&mut engine, 1000, 256);
+    assert!((out[0] - 0.5).abs() < 1e-6, "the clip played through insert 7, got {}", out[0]);
+}
+
+#[test]
+fn the_mixer_never_allocates_or_frees_on_the_audio_thread() {
+    use gill_engine::engine::MAX_BLOCK;
+    use gill_engine::gill_dsp::Kind;
+
+    let (mut handle, mut engine) = one_hit(1);
+    let make = |kind: Kind| {
+        let mut effect = kind.create();
+        effect.prepare(RATE as f64, MAX_BLOCK);
+        Some(EffectBox(effect))
+    };
+
+    for (slot, kind) in Kind::ALL.into_iter().enumerate() {
+        handle.send(Command::SetEffect { track: 1, slot, effect: make(kind) });
+    }
+
+    handle.send(Command::SetEffect { track: MASTER, slot: 0, effect: make(Kind::Limiter) });
+    handle.send(Command::SetMetronome(true));
+    handle.send(Command::Play);
+    let mut buffer = vec![0.0f32; 2 * 512];
+    let mut events = allocations_during(|| {
+        for _ in 0..100 {
+            engine.process(&mut buffer, 2);
+        }
+    });
+
+    // Replace and remove effects while they run: the old ones are freed on this side, later.
+    handle.send(Command::SetEffect { track: 1, slot: 0, effect: make(Kind::Reverb) });
+    handle.send(Command::SetEffect { track: 1, slot: 7, effect: None });
+    handle.send(Command::SwapEffects { track: 1, a: 1, b: 2 });
+    handle.send(Command::SetTempo(97.0));
+    handle.send(Command::SetEffectParam { track: 1, slot: 4, index: 1, value: 300.0 });
+    events += allocations_during(|| {
+        for _ in 0..100 {
+            engine.process(&mut buffer, 2);
+        }
+    });
+
+    assert_eq!(events, 0, "the audio thread allocated or freed memory");
+    assert!(buffer.iter().all(|v| v.is_finite()));
+    handle.collect_garbage();
 }

@@ -95,6 +95,25 @@ impl Kind {
         }
     }
 
+    /// The effect's parameter table, without making one.
+    pub fn params(self) -> &'static [ParamInfo] {
+        match self {
+            Kind::Eq => &eq::PARAMS,
+            Kind::Compressor => &compressor::PARAMS,
+            Kind::Limiter => &limiter::PARAMS,
+            Kind::Saturator => &saturator::PARAMS,
+            Kind::Delay => &delay::PARAMS,
+            Kind::Chorus => &chorus::PARAMS,
+            Kind::Reverb => &reverb::PARAMS,
+            Kind::Convolver => &convolver::PARAMS,
+        }
+    }
+
+    /// The name without the "AG-" prefix, for tight spaces.
+    pub fn short_name(self) -> &'static str {
+        &self.name()[3..]
+    }
+
     pub fn create(self) -> Box<dyn Effect> {
         match self {
             Kind::Eq => Box::new(eq::Eq::new()),

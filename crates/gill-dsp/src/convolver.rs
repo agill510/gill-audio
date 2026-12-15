@@ -6,7 +6,7 @@
 //! audio thread ([`PreparedIr::new`]) and handed over through an [`IrSender`]; the one they replace
 //! comes back to be freed on the sending side, never on the audio thread.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 
 use realfft::num_complex::Complex;
 use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
@@ -89,6 +89,45 @@ impl PreparedIr {
     }
 }
 
+/// The built-in spaces at a sample rate, made once and shared by every convolver at that rate.
+type Builtins = [Arc<PreparedIr>];
+
+fn shared_builtins(sample_rate: f64) -> Arc<Builtins> {
+    // By sample rate (its bits): the spaces made at that rate, kept while some convolver uses them.
+    static CACHE: Mutex<Vec<(u64, Weak<Builtins>)>> = Mutex::new(Vec::new());
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    cache.retain(|(_, weak)| weak.strong_count() > 0);
+
+    if let Some(irs) = cache.iter().find(|(rate, _)| *rate == sample_rate.to_bits()).and_then(|(_, weak)| weak.upgrade()) {
+        return irs;
+    }
+
+    let irs: Arc<Builtins> = (0..3).map(|i| Arc::new(builtin_ir(i, sample_rate))).collect();
+    cache.push((sample_rate.to_bits(), Arc::downgrade(&irs)));
+    irs
+}
+
+/// One input history per side: a spectrum per partition of the longest impulse response in use.
+type History = [Vec<Vec<Complex<f32>>>; 2];
+
+fn new_history(partitions: usize) -> Box<History> {
+    Box::new(std::array::from_fn(|_| (0..partitions.max(1)).map(|_| vec![Complex::new(0.0, 0.0); BINS]).collect()))
+}
+
+/// What travels to the audio thread: an impulse response, with room for its history in case it is
+/// longer than any the convolver has room for.
+struct Incoming {
+    ir: Arc<PreparedIr>,
+    history: Box<History>,
+}
+
+/// What comes back to be freed.
+#[allow(dead_code)] // held only to be dropped on the sending side
+enum Retired {
+    Ir(Arc<PreparedIr>),
+    History(Box<History>),
+}
+
 /// The three built-in spaces, made from shaped noise. Same result every time.
 pub fn builtin_ir(index: usize, sample_rate: f64) -> PreparedIr {
     let (name, left, right) = builtin_ir_samples(index, sample_rate);
@@ -145,15 +184,16 @@ pub fn builtin_ir_samples(index: usize, sample_rate: f64) -> (&'static str, Vec<
 
 /// Hands impulse responses to a running convolver. Use it from one thread (the UI's).
 pub struct IrSender {
-    to_audio: rtrb::Producer<Arc<PreparedIr>>,
-    from_audio: rtrb::Consumer<Arc<PreparedIr>>,
+    to_audio: rtrb::Producer<Incoming>,
+    from_audio: rtrb::Consumer<Retired>,
 }
 
 impl IrSender {
     /// Queues an impulse response for the convolver (shown as Custom). False if the queue is full.
     pub fn send(&mut self, ir: Arc<PreparedIr>) -> bool {
         self.collect_garbage();
-        self.to_audio.push(ir).is_ok()
+        let history = new_history(ir.partitions());
+        self.to_audio.push(Incoming { ir, history }).is_ok()
     }
 
     /// Frees impulse responses the convolver has finished with.
@@ -168,18 +208,19 @@ struct Channel {
     /// The last two partitions of input, as the FFT sees them.
     window: Vec<f32>,
     output: Vec<f32>,
-    /// The input's past spectra, newest first (a ring, `head` is the newest).
-    history: Vec<Vec<Complex<f32>>>,
     head: usize,
 }
 
 pub struct Convolver {
     values: [f32; 6],
     sample_rate: f64,
-    builtin: Vec<Arc<PreparedIr>>,
+    builtin: Arc<Builtins>,
     custom: Option<Arc<PreparedIr>>,
-    incoming: rtrb::Consumer<Arc<PreparedIr>>,
-    outgoing: rtrb::Producer<Arc<PreparedIr>>,
+    incoming: rtrb::Consumer<Incoming>,
+    outgoing: rtrb::Producer<Retired>,
+    /// The input's past spectra per side, newest first (a ring; each channel's `head` is the newest).
+    /// As long as the longest impulse response in use, so a short one costs little memory.
+    history: Box<History>,
     /// Kept until [`Convolver::sender`] hands it out.
     sender: Option<IrSender>,
     fft: Arc<dyn RealToComplex<f32>>,
@@ -217,20 +258,15 @@ impl Convolver {
         let mut planner = RealFftPlanner::<f32>::new();
         let fft = planner.plan_fft_forward(FFT_SIZE);
         let ifft = planner.plan_fft_inverse(FFT_SIZE);
-        let channel = || Channel {
-            input: vec![0.0; PARTITION],
-            window: vec![0.0; FFT_SIZE],
-            output: vec![0.0; PARTITION],
-            history: Vec::new(),
-            head: 0,
-        };
+        let channel = || Channel { input: vec![0.0; PARTITION], window: vec![0.0; FFT_SIZE], output: vec![0.0; PARTITION], head: 0 };
         let mut c = Self {
             values: PARAMS.map(|p| p.default),
             sample_rate: 0.0,
-            builtin: Vec::new(),
+            builtin: Arc::new([]),
             custom: None,
             incoming,
             outgoing,
+            history: new_history(1),
             sender: Some(IrSender { to_audio, from_audio }),
             fft_scratch: fft.make_scratch_vec(),
             ifft_scratch: ifft.make_scratch_vec(),
@@ -282,16 +318,33 @@ impl Convolver {
 
     /// Takes in a newly sent impulse response, handing back the one it replaces.
     fn receive(&mut self) {
-        while let Ok(ir) = self.incoming.pop() {
-            if let Some(old) = self.custom.replace(ir)
-                && let Err(rtrb::PushError::Full(old)) = self.outgoing.push(old)
-            {
-                std::mem::forget(old); // never free on the audio thread
+        while let Ok(Incoming { ir, history }) = self.incoming.pop() {
+            // Use the room that came with it if the history is too short for it.
+            let history = if history[0].len() > self.history[0].len() {
+                for channel in &mut self.channels {
+                    channel.head = 0;
+                }
+
+                self.active = usize::MAX;
+                std::mem::replace(&mut self.history, history)
+            } else {
+                history
+            };
+            self.retire(Retired::History(history));
+
+            if let Some(old) = self.custom.replace(ir) {
+                self.retire(Retired::Ir(old));
             }
 
             if self.values[p::IMPULSE].round() as usize == CUSTOM {
                 self.active = usize::MAX; // start the new space from silence
             }
+        }
+    }
+
+    fn retire(&mut self, item: Retired) {
+        if let Err(rtrb::PushError::Full(item)) = self.outgoing.push(item) {
+            std::mem::forget(item); // never free on the audio thread
         }
     }
 
@@ -306,11 +359,11 @@ impl Convolver {
         if key != self.active {
             self.active = key;
 
-            for channel in &mut self.channels {
-                for spectrum in &mut channel.history {
-                    spectrum.fill(Complex::new(0.0, 0.0));
-                }
+            for spectrum in self.history.iter_mut().flatten() {
+                spectrum.fill(Complex::new(0.0, 0.0));
+            }
 
+            for channel in &mut self.channels {
                 channel.window.fill(0.0);
             }
 
@@ -325,7 +378,7 @@ impl Convolver {
             return;
         };
 
-        let partitions = ir.partitions().min(self.channels[0].history.len());
+        let partitions = ir.partitions().min(self.history[0].len());
         let scale = 1.0 / FFT_SIZE as f32;
 
         for (side, channel) in self.channels.iter_mut().enumerate() {
@@ -335,14 +388,15 @@ impl Convolver {
             self.time.copy_from_slice(&channel.window);
             self.fft.process_with_scratch(&mut self.time, &mut self.spectrum, &mut self.fft_scratch).expect("sizes match");
 
-            let slots = channel.history.len();
+            let history = &mut self.history[side];
+            let slots = history.len();
             channel.head = (channel.head + slots - 1) % slots;
-            channel.history[channel.head].copy_from_slice(&self.spectrum);
+            history[channel.head].copy_from_slice(&self.spectrum);
 
             self.accumulator.fill(Complex::new(0.0, 0.0));
 
             for (k, h) in ir.spectra[side].iter().take(partitions).enumerate() {
-                let x = &channel.history[(channel.head + k) % slots];
+                let x = &history[(channel.head + k) % slots];
 
                 for ((acc, a), b) in self.accumulator.iter_mut().zip(x).zip(h) {
                     *acc += a * b;
@@ -370,13 +424,13 @@ impl Effect for Convolver {
     fn prepare(&mut self, sample_rate: f64, _max_block: usize) {
         if sample_rate != self.sample_rate {
             self.sample_rate = sample_rate;
-            self.builtin = (0..3).map(|i| Arc::new(builtin_ir(i, sample_rate))).collect();
+            self.builtin = shared_builtins(sample_rate);
         }
 
-        let slots = (MAX_SECONDS * sample_rate) as usize / PARTITION + 1;
+        let longest = self.builtin.iter().chain(&self.custom).map(|ir| ir.partitions()).max().unwrap_or(1);
+        self.history = new_history(longest);
 
         for channel in &mut self.channels {
-            channel.history = (0..slots).map(|_| vec![Complex::new(0.0, 0.0); BINS]).collect();
             channel.head = 0;
         }
 
@@ -400,10 +454,10 @@ impl Effect for Convolver {
             channel.input.fill(0.0);
             channel.window.fill(0.0);
             channel.output.fill(0.0);
+        }
 
-            for spectrum in &mut channel.history {
-                spectrum.fill(Complex::new(0.0, 0.0));
-            }
+        for spectrum in self.history.iter_mut().flatten() {
+            spectrum.fill(Complex::new(0.0, 0.0));
         }
 
         for line in self.predelay_lines.iter_mut().chain(self.dry_lines.iter_mut()) {
@@ -539,6 +593,30 @@ mod tests {
         };
         assert!(worst(&l, &expected_l) < 1e-4, "left differs by {}", worst(&l, &expected_l));
         assert!(worst(&r, &expected_r) < 1e-4, "right differs by {}", worst(&r, &expected_r));
+        sender.collect_garbage();
+    }
+
+    #[test]
+    fn custom_responses_longer_than_the_builtins_play_to_their_end() {
+        // A 6 s response: an impulse at the start and another 5.5 s in (the hall is 3.5 s long).
+        let late = (5.5 * SR) as usize;
+        let mut ir = vec![0.0f32; (6.0 * SR) as usize];
+        ir[0] = 1.0;
+        ir[late] = 1.0;
+        let mut c = Convolver::new();
+        c.prepare(SR, 512);
+        c.set_param(p::IMPULSE, CUSTOM as f32);
+        c.set_param(p::MIX, 100.0);
+        let mut sender = c.sender().unwrap();
+        sender.send(Arc::new(PreparedIr::new("long", &ir, &ir, SR)));
+
+        let frames = late + 4 * PARTITION;
+        let mut left = vec![0.0f32; frames];
+        left[0] = 1.0;
+        let mut right = left.clone();
+        run(&mut c, &mut left, &mut right, 512);
+        let echo = left[late + PARTITION].abs();
+        assert!(echo > 0.1, "the late reflection came through ({echo})");
         sender.collect_garbage();
     }
 

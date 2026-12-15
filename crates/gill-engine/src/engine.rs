@@ -9,6 +9,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::Instant;
 
+use gill_dsp::Effect;
+
+use crate::fader::Fader;
+use crate::mixer::{EFFECT_SLOTS, EffectBox, MASTER, METERS_PER_EFFECT, MIXER_TRACKS, MixerTrack};
 use crate::sample::SampleData;
 use crate::song::{ClipSource, Song};
 
@@ -26,6 +30,8 @@ const COMMAND_CAPACITY: usize = 4096;
 const GARBAGE_CAPACITY: usize = 4096;
 /// Frames rendered at a time between events, so the scratch buffers have a fixed size.
 const MAX_CHUNK: usize = 256;
+/// The longest block effects are given: prepare them for this.
+pub const MAX_BLOCK: usize = MAX_CHUNK;
 /// Voices that are cut (stolen, stopped) fade out over this long instead of clicking.
 const FADE_SECONDS: f64 = 0.004;
 /// A channel's volume or pan glides to a new setting over this long while it is sounding.
@@ -48,6 +54,7 @@ pub enum PlayMode {
 pub enum Garbage {
     Sample(Arc<SampleData>),
     Song(Arc<Song>),
+    Effect(Box<dyn Effect>),
 }
 
 #[derive(Debug)]
@@ -56,7 +63,6 @@ pub enum Command {
     Stop,
     SetTempo(f64),
     SetMetronome(bool),
-    SetMasterGain(f32),
     /// The patterns and the arrangement, replacing the last ones.
     SetSong(Arc<Song>),
     SetMode(PlayMode),
@@ -88,6 +94,52 @@ pub enum Command {
     RemoveChannel {
         channel: usize,
     },
+    /// The mixer track the channel plays through ([`MASTER`] or an insert).
+    SetChannelRoute {
+        channel: usize,
+        track: usize,
+    },
+    SetTrackGain {
+        track: usize,
+        gain: f32,
+    },
+    SetTrackPan {
+        track: usize,
+        pan: f32,
+    },
+    SetTrackMute {
+        track: usize,
+        muted: bool,
+    },
+    /// While any insert is soloed, the other inserts are silent.
+    SetTrackSolo {
+        track: usize,
+        solo: bool,
+    },
+    /// Puts an effect in a slot of a mixer track (`None` empties it). Prepare it first, at the
+    /// engine's sample rate and [`MAX_BLOCK`].
+    SetEffect {
+        track: usize,
+        slot: usize,
+        effect: Option<EffectBox>,
+    },
+    SetEffectParam {
+        track: usize,
+        slot: usize,
+        index: usize,
+        value: f32,
+    },
+    SetEffectBypass {
+        track: usize,
+        slot: usize,
+        bypassed: bool,
+    },
+    /// Swaps two slots of a mixer track (to reorder its effects).
+    SwapEffects {
+        track: usize,
+        a: usize,
+        b: usize,
+    },
 }
 
 /// What the audio thread reports back, read by the UI without locking.
@@ -97,10 +149,12 @@ pub struct Shared {
     step: AtomicUsize,
     /// Highest share of the time budget used by one audio callback since the UI last looked (f32 bits).
     load: AtomicU32,
-    /// Highest output level since the UI last looked, per side (f32 bits).
-    master_peak: [AtomicU32; 2],
     /// Highest level each channel produced since the UI last looked (f32 bits).
     channel_peak: Vec<AtomicU32>,
+    /// Highest output level of each mixer track since the UI last looked, per side (f32 bits).
+    track_peak: Vec<[AtomicU32; 2]>,
+    /// Each effect's latest readouts (f32 bits), by track, slot and meter.
+    effect_meter: Vec<AtomicU32>,
 }
 
 impl Shared {
@@ -119,7 +173,21 @@ impl Shared {
     }
 
     pub fn take_master_peak(&self) -> [f32; 2] {
-        [0, 1].map(|i| f32::from_bits(self.master_peak[i].swap(0, Ordering::Relaxed)))
+        self.take_track_peak(MASTER)
+    }
+
+    pub fn take_track_peak(&self, track: usize) -> [f32; 2] {
+        self.track_peak.get(track).map_or([0.0; 2], |p| [0, 1].map(|i| f32::from_bits(p[i].swap(0, Ordering::Relaxed))))
+    }
+
+    /// An effect's readout (see its [`Effect::meter`]), as of the last block it ran.
+    pub fn effect_meter(&self, track: usize, slot: usize, meter: usize) -> f32 {
+        if slot >= EFFECT_SLOTS || meter >= METERS_PER_EFFECT {
+            return 0.0;
+        }
+
+        let index = (track * EFFECT_SLOTS + slot) * METERS_PER_EFFECT + meter;
+        self.effect_meter.get(index).map_or(0.0, |m| f32::from_bits(m.load(Ordering::Relaxed)))
     }
 
     pub fn take_channel_peak(&self, channel: usize) -> f32 {
@@ -157,77 +225,17 @@ impl EngineHandle {
 #[derive(Clone)]
 struct Channel {
     sample: Option<Arc<SampleData>>,
-    gain: f32,
-    pan: f32,
-    muted: bool,
-    /// Left/right gain now, and the glide toward a new setting: `ramp` per frame for `ramp_left` frames.
-    current: [f32; 2],
-    ramp: [f32; 2],
-    ramp_left: usize,
+    fader: Fader,
+    /// The mixer track it plays through.
+    route: usize,
+    /// Whether it was sounding at the end of the last chunk: a setting changed while it was silent
+    /// jumps there (even if a voice starts at the same moment).
+    was_sounding: bool,
 }
 
 impl Default for Channel {
     fn default() -> Self {
-        Self { sample: None, gain: 0.8, pan: 0.0, muted: false, current: [0.8; 2], ramp: [0.0; 2], ramp_left: 0 }
-    }
-}
-
-impl Channel {
-    /// Left and right gain: the pan is a balance control, so the centre leaves both sides at full level.
-    fn target(&self) -> [f32; 2] {
-        if self.muted {
-            return [0.0, 0.0];
-        }
-
-        let pan = self.pan.clamp(-1.0, 1.0);
-        [self.gain * (1.0 - pan).min(1.0), self.gain * (1.0 + pan).min(1.0)]
-    }
-
-    /// Gain on frame `i` of the chunk about to be rendered.
-    fn gain_at(&self, i: usize) -> [f32; 2] {
-        if i < self.ramp_left {
-            let n = (i + 1) as f32;
-            [self.current[0] + self.ramp[0] * n, self.current[1] + self.ramp[1] * n]
-        } else if self.ramp_left > 0 {
-            let n = self.ramp_left as f32;
-            [self.current[0] + self.ramp[0] * n, self.current[1] + self.ramp[1] * n]
-        } else {
-            self.current
-        }
-    }
-
-    /// Starts a glide to the current settings, or jumps there when nothing is sounding.
-    fn retarget(&mut self, sounding: bool, ramp_frames: usize) {
-        let target = self.target();
-        let landing = self.gain_at(usize::MAX);
-
-        if landing == target {
-            return;
-        }
-
-        if !sounding {
-            self.current = target;
-            self.ramp_left = 0;
-            return;
-        }
-
-        self.current = landing;
-        self.ramp = [0, 1].map(|s| (target[s] - landing[s]) / ramp_frames as f32);
-        self.ramp_left = ramp_frames;
-    }
-
-    /// Moves the glide on by a rendered chunk.
-    fn advance(&mut self, frames: usize) {
-        let n = frames.min(self.ramp_left);
-
-        if n > 0 {
-            self.current = self.gain_at(n - 1);
-            self.ramp_left -= n;
-
-            if self.ramp_left == 0 {
-                self.current = self.target();
-            }
-        }
+        Self { sample: None, fader: Fader::new(0.8), route: MASTER, was_sounding: false }
     }
 }
 
@@ -243,6 +251,8 @@ struct Voice {
     started: u64,
     /// Frames until the voice is cut (an audio clip's end on the playlist).
     remaining: Option<f64>,
+    /// The playlist track an audio clip is on.
+    track: usize,
 }
 
 impl Voice {
@@ -261,7 +271,6 @@ pub struct Engine {
     tempo: f64,
     playing: bool,
     metronome: bool,
-    master_gain: f32,
     song: Arc<Song>,
     mode: PlayMode,
     /// Where song playback starts, and returns to on Stop.
@@ -276,6 +285,7 @@ pub struct Engine {
     trigger_pending: bool,
 
     channels: Vec<Channel>,
+    mixer: Vec<MixerTrack>,
     voices: Vec<Voice>,
     voices_started: u64,
     fade_step: f32,
@@ -284,8 +294,6 @@ pub struct Engine {
     click_accent: Vec<f32>,
     click_normal: Vec<f32>,
     click: Option<(bool, usize)>,
-
-    scratch: [Vec<f32>; 2],
 }
 
 /// Creates the two halves of an engine running at `sample_rate`.
@@ -297,8 +305,9 @@ pub fn new(sample_rate: u32) -> (EngineHandle, Engine) {
         playing: AtomicBool::new(false),
         step: AtomicUsize::new(0),
         load: AtomicU32::new(0),
-        master_peak: [AtomicU32::new(0), AtomicU32::new(0)],
         channel_peak: (0..MAX_CHANNELS).map(|_| AtomicU32::new(0)).collect(),
+        track_peak: (0..MIXER_TRACKS).map(|_| [AtomicU32::new(0), AtomicU32::new(0)]).collect(),
+        effect_meter: (0..MIXER_TRACKS * EFFECT_SLOTS * METERS_PER_EFFECT).map(|_| AtomicU32::new(0)).collect(),
     });
 
     let rate = sample_rate as f64;
@@ -310,7 +319,6 @@ pub fn new(sample_rate: u32) -> (EngineHandle, Engine) {
         tempo: 140.0,
         playing: false,
         metronome: false,
-        master_gain: 1.0,
         song: Arc::new(Song { patterns: vec![crate::song::Pattern::new(STEPS_PER_BAR)], ..Song::default() }),
         mode: PlayMode::Pattern(0),
         start_position: 0,
@@ -318,6 +326,7 @@ pub fn new(sample_rate: u32) -> (EngineHandle, Engine) {
         into_step: 0.0,
         trigger_pending: false,
         channels: vec![Channel::default(); MAX_CHANNELS],
+        mixer: (0..MIXER_TRACKS).map(|_| MixerTrack::new(MAX_CHUNK)).collect(),
         voices: (0..MAX_VOICES).map(|_| Voice::default()).collect(),
         voices_started: 0,
         fade_step: (1.0 / (FADE_SECONDS * rate).max(1.0)) as f32,
@@ -325,7 +334,6 @@ pub fn new(sample_rate: u32) -> (EngineHandle, Engine) {
         click_accent: make_click(rate, 1760.0, 0.5),
         click_normal: make_click(rate, 1320.0, 0.32),
         click: None,
-        scratch: [vec![0.0; MAX_CHUNK], vec![0.0; MAX_CHUNK]],
     };
 
     (EngineHandle { commands: command_tx, garbage: garbage_rx, shared }, engine)
@@ -462,9 +470,12 @@ impl Engine {
                     let old = self.step_frames();
                     self.tempo = tempo.clamp(MIN_TEMPO, MAX_TEMPO);
                     self.into_step *= self.step_frames() / old;
+
+                    for effect in self.mixer.iter_mut().flat_map(|t| t.effects.iter_mut().flatten()) {
+                        effect.set_tempo(self.tempo);
+                    }
                 }
                 Command::SetMetronome(on) => self.metronome = on,
-                Command::SetMasterGain(gain) => self.master_gain = gain.max(0.0),
                 Command::SetSample { channel, sample } => {
                     let old = match self.channels.get_mut(channel) {
                         Some(c) => std::mem::replace(&mut c.sample, sample),
@@ -474,22 +485,93 @@ impl Engine {
                 }
                 Command::SetChannelGain { channel, gain } => {
                     if let Some(c) = self.channels.get_mut(channel) {
-                        c.gain = gain.max(0.0);
+                        c.fader.gain = gain.max(0.0);
                     }
                 }
                 Command::SetChannelPan { channel, pan } => {
                     if let Some(c) = self.channels.get_mut(channel) {
-                        c.pan = pan.clamp(-1.0, 1.0);
+                        c.fader.pan = pan.clamp(-1.0, 1.0);
                     }
                 }
                 Command::SetChannelMute { channel, muted } => {
                     if let Some(c) = self.channels.get_mut(channel) {
-                        c.muted = muted;
+                        c.fader.muted = muted;
                     }
                 }
                 Command::Preview { channel } => self.start_voice(channel, 1.0),
                 Command::RemoveChannel { channel } => self.remove_channel(channel),
+                Command::SetChannelRoute { channel, track } => {
+                    if let Some(c) = self.channels.get_mut(channel) {
+                        c.route = track.min(MIXER_TRACKS - 1);
+                    }
+                }
+                Command::SetTrackGain { track, gain } => {
+                    if let Some(t) = self.mixer.get_mut(track) {
+                        t.fader.gain = gain.max(0.0);
+                    }
+                }
+                Command::SetTrackPan { track, pan } => {
+                    if let Some(t) = self.mixer.get_mut(track) {
+                        t.fader.pan = pan.clamp(-1.0, 1.0);
+                    }
+                }
+                Command::SetTrackMute { track, muted } => {
+                    if let Some(t) = self.mixer.get_mut(track) {
+                        t.muted = muted;
+                    }
+                    self.update_mutes();
+                }
+                Command::SetTrackSolo { track, solo } => {
+                    if let Some(t) = self.mixer.get_mut(track) {
+                        t.solo = solo && track != MASTER;
+                    }
+                    self.update_mutes();
+                }
+                Command::SetEffect { track, slot, effect } => {
+                    let mut effect = effect.map(|e| e.0);
+
+                    if let Some(effect) = effect.as_mut() {
+                        effect.set_tempo(self.tempo);
+                    }
+
+                    let old = match self.mixer.get_mut(track).and_then(|t| t.effects.get_mut(slot)) {
+                        Some(place) => std::mem::replace(place, effect),
+                        None => effect,
+                    };
+
+                    if let Some(old) = old {
+                        retire_any(&mut self.garbage, Garbage::Effect(old));
+                    }
+                }
+                Command::SetEffectParam { track, slot, index, value } => {
+                    if let Some(Some(effect)) = self.mixer.get_mut(track).and_then(|t| t.effects.get_mut(slot)) {
+                        effect.set_param(index, value);
+                    }
+                }
+                Command::SetEffectBypass { track, slot, bypassed } => {
+                    if let Some(place) = self.mixer.get_mut(track).and_then(|t| t.bypassed.get_mut(slot)) {
+                        *place = bypassed;
+                    }
+                }
+                Command::SwapEffects { track, a, b } => {
+                    if let Some(t) = self.mixer.get_mut(track)
+                        && a < EFFECT_SLOTS
+                        && b < EFFECT_SLOTS
+                    {
+                        t.effects.swap(a, b);
+                        t.bypassed.swap(a, b);
+                    }
+                }
             }
+        }
+    }
+
+    /// Mute and solo decide which tracks are silent: while any insert is soloed, the others are.
+    fn update_mutes(&mut self) {
+        let any_solo = self.mixer.iter().any(|t| t.solo);
+
+        for (i, track) in self.mixer.iter_mut().enumerate() {
+            track.fader.muted = track.muted || (any_solo && i != MASTER && !track.solo);
         }
     }
 
@@ -584,7 +666,7 @@ impl Engine {
                         }
                         ClipSource::Audio(sample) if step == clip.start => {
                             let step_frames = self.step_frames();
-                            self.start_audio(sample, clip.offset as f64 * step_frames, clip.length as f64 * step_frames);
+                            self.start_audio(sample, clip.track, clip.offset as f64 * step_frames, clip.length as f64 * step_frames);
                         }
                         ClipSource::Audio(_) => {}
                     }
@@ -601,7 +683,7 @@ impl Engine {
         for channel in 0..pattern.steps.len().min(MAX_CHANNELS) {
             let c = &self.channels[channel];
 
-            if pattern.is_on(channel, step) && !c.muted && c.sample.is_some() {
+            if pattern.is_on(channel, step) && !c.fader.muted && c.sample.is_some() {
                 self.start_voice(channel, 1.0);
             }
         }
@@ -620,12 +702,12 @@ impl Engine {
         for clip in song.clips.iter().filter(|c| c.covers(step) && c.start < step && !song.is_track_muted(c.track)) {
             if let ClipSource::Audio(sample) = &clip.source {
                 let into = (step - clip.start) as f64;
-                self.start_audio(sample, (clip.offset as f64 + into) * step_frames, (clip.length as f64 - into) * step_frames);
+                self.start_audio(sample, clip.track, (clip.offset as f64 + into) * step_frames, (clip.length as f64 - into) * step_frames);
             }
         }
     }
 
-    fn start_audio(&mut self, sample: &Arc<SampleData>, from_frame: f64, frames: f64) {
+    fn start_audio(&mut self, sample: &Arc<SampleData>, track: usize, from_frame: f64, frames: f64) {
         if from_frame < sample.frames() as f64 {
             self.claim_voice(Voice {
                 sample: Some(sample.clone()),
@@ -636,6 +718,7 @@ impl Engine {
                 fading: false,
                 started: 0,
                 remaining: Some(frames),
+                track,
             });
         }
     }
@@ -654,6 +737,7 @@ impl Engine {
             fading: false,
             started: 0,
             remaining: None,
+            track: 0,
         });
     }
 
@@ -672,29 +756,30 @@ impl Engine {
     }
 
     fn render(&mut self, output: &mut [f32], channels: usize, frames: usize) {
-        let Engine { scratch: [left, right], voices, channels: rack, garbage, shared, fade_step, ramp_frames, .. } = self;
-        left[..frames].fill(0.0);
-        right[..frames].fill(0.0);
+        let Engine { voices, channels: rack, mixer, song, garbage, shared, fade_step, ramp_frames, sample_rate, .. } = self;
+
+        for track in mixer.iter_mut() {
+            track.has_input = false;
+        }
 
         // A moved volume or pan glides to its new setting (a fixed number of frames, so the result
-        // doesn't depend on the host's buffer size), or jumps there when the channel is silent.
-        let mut sounding = [false; MAX_CHANNELS];
-
-        for voice in voices.iter().filter(|v| v.is_active() && v.channel != PLAYLIST) {
-            sounding[voice.channel] = true;
+        // doesn't depend on the host's buffer size), or jumps there when the channel was silent.
+        for channel in rack.iter_mut() {
+            channel.fader.retarget(channel.was_sounding, *ramp_frames);
+            channel.was_sounding = false;
         }
 
-        for (channel, sounding) in rack.iter_mut().zip(sounding) {
-            channel.retarget(sounding, *ramp_frames);
-        }
-
+        // Voices, each into its mixer track.
         for voice in voices.iter_mut() {
             let Some(sample) = voice.sample.as_ref() else {
                 continue;
             };
 
-            // Audio clips play at their own level (the mixer will set it); channels through their rack settings.
+            // Audio clips play at their own level, through their playlist track's mixer track;
+            // channels through their rack settings and routing.
             let channel = rack.get(voice.channel);
+            let route = channel.map_or_else(|| song.track_route(voice.track), |c| c.route);
+            let (left, right) = mixer[route.min(MIXER_TRACKS - 1)].input(frames);
             let length = sample.frames();
             let mut finished = false;
             let mut peak = 0.0f32;
@@ -719,7 +804,7 @@ impl Engine {
                     )
                 };
 
-                let gain = channel.map_or([1.0, 1.0], |c| c.gain_at(i));
+                let gain = channel.map_or([1.0, 1.0], |c| c.fader.gain_at(i));
                 let out_l = l * gain[0] * voice.fade;
                 let out_r = r * gain[1] * voice.fade;
                 left[i] += out_l;
@@ -751,10 +836,52 @@ impl Engine {
         }
 
         for channel in rack.iter_mut() {
-            channel.advance(frames);
+            channel.fader.advance(frames);
         }
 
-        // Metronome.
+        for voice in voices.iter().filter(|v| v.is_active() && v.channel != PLAYLIST) {
+            rack[voice.channel].was_sounding = true;
+        }
+
+        // The inserts, each through its effects and fader into the master.
+        let (master, inserts) = mixer.split_at_mut(1);
+        let master = &mut master[0];
+
+        for (k, track) in inserts.iter_mut().enumerate() {
+            let index = k + 1;
+            let playing = track.process(frames, *sample_rate, *ramp_frames, |slot, effect| publish_meters(shared, index, slot, effect));
+
+            if playing {
+                let [l, r] = &track.buffer;
+                store_peaks(&shared.track_peak[index], &l[..frames], &r[..frames]);
+                let (ml, mr) = master.input(frames);
+
+                for i in 0..frames {
+                    ml[i] += l[i];
+                    mr[i] += r[i];
+                }
+            }
+        }
+
+        // The master, then the metronome (it doesn't go through the master's effects).
+        let playing = master.process(frames, *sample_rate, *ramp_frames, |slot, effect| publish_meters(shared, MASTER, slot, effect));
+
+        if !playing {
+            master.buffer[0][..frames].fill(0.0);
+            master.buffer[1][..frames].fill(0.0);
+        }
+
+        let [left, right] = &mut master.buffer;
+
+        // Sanitise (an effect gone wrong mustn't reach the speakers) and meter.
+        for v in left[..frames].iter_mut().chain(right[..frames].iter_mut()) {
+            if !v.is_finite() {
+                *v = 0.0;
+            }
+        }
+
+        store_peaks(&shared.track_peak[MASTER], &left[..frames], &right[..frames]);
+
         if let Some((accent, position)) = self.click {
             let click = if accent { &self.click_accent } else { &self.click_normal };
             let count = frames.min(click.len() - position);
@@ -767,15 +894,9 @@ impl Engine {
             self.click = (position + count < click.len()).then_some((accent, position + count));
         }
 
-        // Master: gain, sanitise, meter, and write out interleaved.
-        let gain = self.master_gain;
-        let mut peaks = [0.0f32; 2];
-
+        // Write out interleaved.
         for i in 0..frames {
-            let l = if left[i].is_finite() { left[i] * gain } else { 0.0 };
-            let r = if right[i].is_finite() { right[i] * gain } else { 0.0 };
-            peaks[0] = peaks[0].max(l.abs());
-            peaks[1] = peaks[1].max(r.abs());
+            let (l, r) = (left[i], right[i]);
             let frame = &mut output[i * channels..(i + 1) * channels];
 
             match frame {
@@ -787,8 +908,18 @@ impl Engine {
                 [] => {}
             }
         }
+    }
+}
 
-        store_max(&self.shared.master_peak[0], peaks[0]);
-        store_max(&self.shared.master_peak[1], peaks[1]);
+fn store_peaks(meter: &[AtomicU32; 2], left: &[f32], right: &[f32]) {
+    store_max(&meter[0], left.iter().fold(0.0f32, |m, v| m.max(v.abs())));
+    store_max(&meter[1], right.iter().fold(0.0f32, |m, v| m.max(v.abs())));
+}
+
+fn publish_meters(shared: &Shared, track: usize, slot: usize, effect: &dyn Effect) {
+    let base = (track * EFFECT_SLOTS + slot) * METERS_PER_EFFECT;
+
+    for k in 0..METERS_PER_EFFECT {
+        shared.effect_meter[base + k].store(effect.meter(k).to_bits(), Ordering::Relaxed);
     }
 }
