@@ -30,7 +30,6 @@ host's buffer size, and processing never allocates memory (tested under random a
 
 ### The plugin versions
 
-These C++ versions are being replaced by Rust VST3 plugins, and GitHub no longer builds them.
 `plugins/` builds all eight as VST3 and AU plugins (C++ and JUCE around the same Rust effects,
 through `crates/gill-dsp-ffi`), in AG-Tune's style: presets you can save and rename, knobs with
 the effect's own value text, and a display for each (the EQ's curve with draggable bands, the
