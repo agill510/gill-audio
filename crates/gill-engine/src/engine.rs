@@ -14,7 +14,7 @@ use gill_dsp::Effect;
 use crate::fader::Fader;
 use crate::mixer::{EFFECT_SLOTS, EffectBox, MASTER, METERS_PER_EFFECT, MIXER_TRACKS, MixerTrack, Routing};
 use crate::sample::SampleData;
-use crate::song::{ClipSource, Song};
+use crate::song::{ClipSource, Song, TICKS_PER_STEP};
 
 /// Channels in the channel rack.
 pub const MAX_CHANNELS: usize = 128;
@@ -268,6 +268,8 @@ struct Voice {
     remaining: Option<f64>,
     /// The playlist track an audio clip is on.
     track: usize,
+    /// Frames of silence before it starts (it begins between two steps).
+    delay: usize,
 }
 
 impl Voice {
@@ -518,7 +520,7 @@ impl Engine {
                         c.fader.muted = muted;
                     }
                 }
-                Command::Preview { channel } => self.start_voice(channel, 1.0),
+                Command::Preview { channel } => self.start_voice(channel, 1.0, 0),
                 Command::RemoveChannel { channel } => self.remove_channel(channel),
                 Command::SetChannelRoute { channel, track } => {
                     if let Some(c) = self.channels.get_mut(channel) {
@@ -644,6 +646,11 @@ impl Engine {
     fn fade_all(&mut self) {
         for voice in &mut self.voices {
             voice.fading = true;
+
+            // One that hasn't started yet just goes.
+            if voice.delay > 0 {
+                retire(&mut self.garbage, voice.sample.take());
+            }
         }
     }
 
@@ -671,6 +678,10 @@ impl Engine {
 
                     for voice in self.voices.iter_mut().filter(|v| v.channel == PLAYLIST) {
                         voice.fading = true;
+
+                        if voice.delay > 0 {
+                            retire(&mut self.garbage, voice.sample.take());
+                        }
                     }
                 }
             }
@@ -686,19 +697,39 @@ impl Engine {
         let song = self.song.clone();
 
         match self.mode {
-            PlayMode::Pattern(index) => self.trigger_pattern(&song, index, self.step as usize),
+            PlayMode::Pattern(index) => self.trigger_pattern(&song, index, self.step as usize, 0),
             PlayMode::Song => {
+                // The step covers ticks [from, to). Things placed between steps start that many
+                // ticks in, as a delay counted in frames from this one: the first frame at or after
+                // their exact time (this frame is `into_step` frames past the step's exact time).
+                let t = TICKS_PER_STEP as i64;
+                let from = self.step as i64 * t;
+                let to = from + t;
+                let tick_frames = self.step_frames() / TICKS_PER_STEP as f64;
+                let late = self.into_step;
+                let delay_for = |tick: i64| ((tick - from) as f64 * tick_frames - late - 1e-9).ceil().max(0.0) as usize;
+
                 let step = self.step;
 
-                for clip in song.clips.iter().filter(|c| c.covers(step) && !song.is_track_muted(c.track)) {
+                for clip in song.clips.iter().filter(|c| c.overlaps_step(step) && !song.is_track_muted(c.track)) {
+                    let (start, end) = (clip.start as i64, clip.end() as i64);
+
                     match &clip.source {
                         ClipSource::Pattern(index) => {
-                            let length = song.pattern_length(*index).max(1) as u64;
-                            self.trigger_pattern(&song, *index, ((step - clip.start + clip.offset) % length) as usize);
+                            // The pattern's steps fall every `t` ticks from where its first step would be.
+                            let base = start - clip.offset as i64;
+                            let low = from.max(start);
+                            let k = (low - base + t - 1).div_euclid(t);
+                            let tick = base + k * t;
+
+                            if tick < to.min(end) {
+                                let length = song.pattern_length(*index).max(1) as i64;
+                                self.trigger_pattern(&song, *index, k.rem_euclid(length) as usize, delay_for(tick));
+                            }
                         }
-                        ClipSource::Audio(sample) if step == clip.start => {
-                            let step_frames = self.step_frames();
-                            self.start_audio(sample, clip.track, clip.offset as f64 * step_frames, clip.length as f64 * step_frames);
+                        ClipSource::Audio(sample) if start >= from && start < to => {
+                            let delay = delay_for(start);
+                            self.start_audio(sample, clip.track, clip.offset as f64 * tick_frames, clip.length as f64 * tick_frames, delay);
                         }
                         ClipSource::Audio(_) => {}
                     }
@@ -707,7 +738,7 @@ impl Engine {
         }
     }
 
-    fn trigger_pattern(&mut self, song: &Song, index: usize, step: usize) {
+    fn trigger_pattern(&mut self, song: &Song, index: usize, step: usize, delay: usize) {
         let Some(pattern) = song.patterns.get(index) else {
             return;
         };
@@ -716,7 +747,7 @@ impl Engine {
             let c = &self.channels[channel];
 
             if pattern.is_on(channel, step) && !c.fader.muted && c.sample.is_some() {
-                self.start_voice(channel, 1.0);
+                self.start_voice(channel, 1.0, delay);
             }
         }
     }
@@ -728,18 +759,24 @@ impl Engine {
         }
 
         let song = self.song.clone();
-        let step_frames = self.step_frames();
-        let step = self.step;
+        let tick_frames = self.step_frames() / TICKS_PER_STEP as f64;
+        let now = self.step * TICKS_PER_STEP;
 
-        for clip in song.clips.iter().filter(|c| c.covers(step) && c.start < step && !song.is_track_muted(c.track)) {
+        for clip in song.clips.iter().filter(|c| c.start < now && c.end() > now && !song.is_track_muted(c.track)) {
             if let ClipSource::Audio(sample) = &clip.source {
-                let into = (step - clip.start) as f64;
-                self.start_audio(sample, clip.track, (clip.offset as f64 + into) * step_frames, (clip.length as f64 - into) * step_frames);
+                let into = (now - clip.start) as f64;
+                self.start_audio(
+                    sample,
+                    clip.track,
+                    (clip.offset as f64 + into) * tick_frames,
+                    (clip.length as f64 - into) * tick_frames,
+                    0,
+                );
             }
         }
     }
 
-    fn start_audio(&mut self, sample: &Arc<SampleData>, track: usize, from_frame: f64, frames: f64) {
+    fn start_audio(&mut self, sample: &Arc<SampleData>, track: usize, from_frame: f64, frames: f64, delay: usize) {
         if from_frame < sample.frames() as f64 {
             self.claim_voice(Voice {
                 sample: Some(sample.clone()),
@@ -751,11 +788,12 @@ impl Engine {
                 started: 0,
                 remaining: Some(frames),
                 track,
+                delay,
             });
         }
     }
 
-    fn start_voice(&mut self, channel: usize, rate: f64) {
+    fn start_voice(&mut self, channel: usize, rate: f64, delay: usize) {
         let Some(sample) = self.channels.get(channel).and_then(|c| c.sample.clone()) else {
             return;
         };
@@ -770,6 +808,7 @@ impl Engine {
             started: 0,
             remaining: None,
             track: 0,
+            delay,
         });
     }
 
@@ -816,7 +855,11 @@ impl Engine {
             let mut finished = false;
             let mut peak = 0.0f32;
 
-            for i in 0..frames {
+            // A voice placed between steps waits its turn.
+            let wait = voice.delay.min(frames);
+            voice.delay -= wait;
+
+            for i in wait..frames {
                 let index = voice.position as usize;
 
                 if index >= length || voice.fade <= 0.0 {

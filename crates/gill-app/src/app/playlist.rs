@@ -6,19 +6,33 @@
 
 use eframe::egui::{self, Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
 use gill_engine::engine::{PlayMode, STEPS_PER_BAR, STEPS_PER_BEAT};
+use gill_engine::song::TICKS_PER_STEP;
 
 use super::{GillApp, View};
 use crate::project::{ClipKind, ClipUi};
 use crate::theme::{self, *};
-use crate::widgets::{chip, elide};
+use crate::widgets::elide;
 
 const TRACK_HEIGHT: f32 = 46.0;
 const HEADER_WIDTH: f32 = 150.0;
 const RULER_HEIGHT: f32 = 26.0;
 const EDGE: f32 = 7.0;
 
+/// Ticks in a step, for converting between the playlist's steps (what's drawn) and clip times.
+const T: f64 = TICKS_PER_STEP as f64;
+
+/// What clips snap to, in ticks: none (a tick), fractions of a bar, or a bar.
+pub(super) const SNAPS: [(u64, &str); 6] = [
+    (1, "None"),
+    (TICKS_PER_STEP, "1/16 bar"),
+    (2 * TICKS_PER_STEP, "1/8 bar"),
+    (4 * TICKS_PER_STEP, "1/4 bar (beat)"),
+    (8 * TICKS_PER_STEP, "1/2 bar"),
+    (16 * TICKS_PER_STEP, "Bar"),
+];
+
 enum Drag {
-    /// Moving a clip: where the pointer holds it (steps from its start, tracks from its track).
+    /// Moving a clip: where the pointer holds it (ticks from its start, tracks from its track).
     Move {
         clip: usize,
         grab: f64,
@@ -36,7 +50,7 @@ pub(super) struct PlaylistState {
     scroll: Vec2,
     /// Pixels per step.
     zoom: f32,
-    /// Steps clips snap to.
+    /// Ticks clips snap to (see [`SNAPS`]).
     snap: u64,
     drag: Option<Drag>,
     /// Where the grid was drawn last, so drops can find their track and time.
@@ -45,7 +59,7 @@ pub(super) struct PlaylistState {
 
 impl Default for PlaylistState {
     fn default() -> Self {
-        Self { brush: None, scroll: Vec2::ZERO, zoom: 6.0, snap: STEPS_PER_BEAT as u64, drag: None, grid: Rect::NOTHING }
+        Self { brush: None, scroll: Vec2::ZERO, zoom: 6.0, snap: 4 * TICKS_PER_STEP, drag: None, grid: Rect::NOTHING }
     }
 }
 
@@ -71,22 +85,25 @@ impl PlaylistState {
         self.grid = Rect::NOTHING;
     }
 
-    /// The track and step under a point on the grid.
+    /// The track and tick under a point on the grid.
     pub fn cell_at(&self, point: Pos2) -> Option<(usize, u64)> {
         if !self.grid.contains(point) {
             return None;
         }
 
         let track = self.track_at(point.y);
-        (track >= 0).then(|| (track as usize, self.step_at(point.x) as u64))
+        (track >= 0).then(|| (track as usize, (self.step_at(point.x) * T) as u64))
     }
 
-    pub fn snap_down(&self, step: u64) -> u64 {
-        step / self.snap * self.snap
+    pub fn snap_down(&self, tick: u64) -> u64 {
+        tick / self.snap * self.snap
     }
 
+    /// A position in steps, as the nearest tick on the snap grid (any tick when `free`).
     fn snap_round(&self, step: f64, free: bool) -> u64 {
-        if free { step.round().max(0.0) as u64 } else { ((step / self.snap as f64).round().max(0.0) as u64) * self.snap }
+        let tick = (step * T).max(0.0);
+        let snap = if free { 1 } else { self.snap };
+        ((tick / snap as f64).round() as u64) * snap
     }
 }
 
@@ -122,7 +139,7 @@ impl GillApp {
 
         // The playhead, over everything.
         if self.playing && self.mode == PlayMode::Song {
-            let x = self.playlist.x_of(self.output.handle.shared.step() as f64);
+            let x = self.playlist.x_of(self.output.handle.shared.position());
 
             if x >= grid.left() && x <= grid.right() {
                 painter.vline(x, ruler.top()..=grid.bottom(), Stroke::new(1.5, accent_bright()));
@@ -157,15 +174,17 @@ impl GillApp {
             ui.label(egui::RichText::new(elide(&self.project.clip_name(&self.brush()), 28)).font(sans_medium(14.0)).color(text()));
             ui.add_space(14.0);
             ui.label(egui::RichText::new(theme::caption("Snap")).font(mono(10.5)).color(text_faint()));
-
-            for (steps, label) in [(1, "STEP"), (STEPS_PER_BEAT as u64, "BEAT"), (STEPS_PER_BAR as u64, "BAR")] {
-                if chip(ui, label, self.playlist.snap == steps)
-                    .on_hover_text("Clips snap to this (hold Alt while dragging to place freely)")
-                    .clicked()
-                {
-                    self.playlist.snap = steps;
-                }
-            }
+            let current = SNAPS.iter().find(|(t, _)| *t == self.playlist.snap).map_or("Bar", |(_, name)| name);
+            egui::ComboBox::from_id_salt("playlist-snap")
+                .width(120.0)
+                .selected_text(egui::RichText::new(current).font(sans_medium(13.0)))
+                .show_ui(ui, |ui| {
+                    for (ticks, name) in SNAPS {
+                        ui.selectable_value(&mut self.playlist.snap, ticks, name);
+                    }
+                })
+                .response
+                .on_hover_text("What clips snap to when you place, move or resize them (hold Alt to place freely)");
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let full = self.project.tracks.len() >= gill_engine::song::MAX_TRACKS;
@@ -210,8 +229,8 @@ impl GillApp {
     fn clip_rect(&self, clip: &ClipUi) -> Rect {
         let top = self.playlist.y_of(clip.track);
         Rect::from_min_max(
-            pos2(self.playlist.x_of(clip.start as f64), top + 3.0),
-            pos2(self.playlist.x_of(clip.end() as f64), top + TRACK_HEIGHT - 3.0),
+            pos2(self.playlist.x_of(clip.start as f64 / T), top + 3.0),
+            pos2(self.playlist.x_of(clip.end() as f64 / T), top + TRACK_HEIGHT - 3.0),
         )
     }
 
@@ -235,6 +254,7 @@ impl GillApp {
         };
 
         let step = self.playlist.step_at(p.x);
+        let tick = step * T;
         let track = self.playlist.track_at(p.y);
 
         if response.secondary_clicked() {
@@ -265,7 +285,7 @@ impl GillApp {
                 Some(i) => {
                     let clip = &self.project.clips[i];
                     self.playlist.drag =
-                        Some(Drag::Move { clip: i, grab: step - clip.start as f64, track_grab: track - clip.track as i64 });
+                        Some(Drag::Move { clip: i, grab: tick - clip.start as f64, track_grab: track - clip.track as i64 });
                     let kind = clip.kind.clone();
 
                     // Picking a clip makes it the brush; a pattern also opens in the rack.
@@ -277,10 +297,10 @@ impl GillApp {
                 }
                 None if track >= 0 && (track as usize) < self.project.tracks.len() => {
                     let kind = self.brush();
-                    let start = if free { step as u64 } else { self.playlist.snap_down(step as u64) };
+                    let start = if free { tick as u64 } else { self.playlist.snap_down(tick as u64) };
                     let length = self.project.natural_length(&kind, self.tempo, self.sample_rate());
                     self.project.clips.push(ClipUi { track: track as usize, start, length, offset: 0, kind });
-                    self.playlist.drag = Some(Drag::Move { clip: self.project.clips.len() - 1, grab: step - start as f64, track_grab: 0 });
+                    self.playlist.drag = Some(Drag::Move { clip: self.project.clips.len() - 1, grab: tick - start as f64, track_grab: 0 });
                     self.song_dirty = true;
                 }
                 None => {}
@@ -292,7 +312,7 @@ impl GillApp {
 
             match self.playlist.drag {
                 Some(Drag::Move { clip, grab, track_grab }) if clip < self.project.clips.len() => {
-                    let start = self.playlist.snap_round(step - grab, free);
+                    let start = self.playlist.snap_round((tick - grab) / T, free);
                     let new_track = (track - track_grab).clamp(0, last_track) as usize;
                     let c = &mut self.project.clips[clip];
 
@@ -327,7 +347,9 @@ impl GillApp {
         if response.is_pointer_button_down_on()
             && let Some(p) = response.interact_pointer_pos()
         {
-            let step = self.playlist.snap_round(self.playlist.step_at(p.x), ui.input(|i| i.modifiers.alt));
+            // The song starts on a step: the snap grid, or the nearest step when it's finer.
+            let tick = self.playlist.snap_round(self.playlist.step_at(p.x), ui.input(|i| i.modifiers.alt));
+            let step = (tick as f64 / T).round() as u64;
 
             if step != self.position {
                 self.set_position(step);
@@ -409,11 +431,18 @@ impl GillApp {
                     {
                         let width = (state.zoom * 0.55).clamp(1.0, 6.0);
 
-                        for local in 0..clip.length {
-                            let step = ((local + clip.offset) % pattern.length.max(1) as u64) as usize;
-                            let x = state.x_of((clip.start + local) as f64);
+                        // Its steps fall every step's worth of ticks from where its first would be.
+                        let t = TICKS_PER_STEP as i64;
+                        let base = clip.start as i64 - clip.offset as i64;
+                        let mut k = (clip.start as i64 - base + t - 1).div_euclid(t);
 
-                            if x > grid.right() {
+                        loop {
+                            let tick = base + k * t;
+                            let step = k.rem_euclid(pattern.length.max(1) as i64) as usize;
+                            let x = state.x_of(tick as f64 / T);
+                            k += 1;
+
+                            if tick >= clip.end() as i64 || x > grid.right() {
                                 break;
                             }
 
@@ -437,7 +466,7 @@ impl GillApp {
                         let to = rect.right().min(grid.right()) as i32;
 
                         for x in from..to {
-                            let step = state.step_at(x as f32) - clip.start as f64 + clip.offset as f64;
+                            let step = state.step_at(x as f32) - (clip.start as f64 - clip.offset as f64) / T;
                             let frame = step * step_frames;
 
                             if frame < 0.0 || frame >= frames {

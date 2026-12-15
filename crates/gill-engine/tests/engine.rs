@@ -9,6 +9,7 @@ use std::cell::RefCell;
 
 use gill_engine::engine::{self, Command, MAX_STEPS, PlayMode, STEPS_PER_BAR};
 use gill_engine::gill_dsp::{Effect, ParamInfo, Unit};
+use gill_engine::song::TICKS_PER_STEP;
 use gill_engine::{Clip, ClipSource, EffectBox, Engine, EngineHandle, MASTER, Pattern, Routing, SampleData, Song};
 
 // Counts allocations and frees made on a thread while it is being watched.
@@ -353,8 +354,10 @@ fn song(clips: Vec<Clip>, muted_tracks: Vec<bool>) -> Arc<Song> {
     Arc::new(Song { patterns: vec![pattern], clips, muted_tracks, ..Song::default() })
 }
 
+/// A clip of the one-hit pattern, placed in steps.
 fn pattern_clip(track: usize, start: u64, length: u64) -> Clip {
-    Clip { track, start, length, offset: 0, source: ClipSource::Pattern(0) }
+    const T: u64 = TICKS_PER_STEP;
+    Clip { track, start: start * T, length: length * T, offset: 0, source: ClipSource::Pattern(0) }
 }
 
 #[test]
@@ -375,7 +378,7 @@ fn audio_clips_start_on_time_and_stop_at_their_end() {
     // A long steady sample on the playlist from step 4, cut to 2 steps (12000 frames).
     let (mut handle, mut engine) = setup(120.0);
     let tone = Arc::new(SampleData::from_channels("tone", vec![0.5; 96_000], vec![0.5; 96_000]));
-    let clip = Clip { track: 0, start: 4, length: 2, offset: 0, source: ClipSource::Audio(tone) };
+    let clip = Clip { track: 0, start: 4 * TICKS_PER_STEP, length: 2 * TICKS_PER_STEP, offset: 0, source: ClipSource::Audio(tone) };
     handle.send(Command::SetSong(song(vec![clip], vec![])));
     handle.send(Command::SetMode(PlayMode::Song));
     handle.send(Command::Play);
@@ -392,7 +395,7 @@ fn playing_from_inside_an_audio_clip_starts_from_its_middle() {
     let (mut handle, mut engine) = setup(120.0);
     let ramp: Vec<f32> = (0..96_000).map(|i| i as f32 / 1e6).collect();
     let sample = Arc::new(SampleData::from_channels("ramp", ramp.clone(), ramp));
-    let clip = Clip { track: 0, start: 0, length: 16, offset: 0, source: ClipSource::Audio(sample) };
+    let clip = Clip { track: 0, start: 0, length: 16 * TICKS_PER_STEP, offset: 0, source: ClipSource::Audio(sample) };
     handle.send(Command::SetSong(song(vec![clip], vec![])));
     handle.send(Command::SetMode(PlayMode::Song));
     handle.send(Command::SetPosition(3));
@@ -430,7 +433,13 @@ fn editing_the_song_while_playing_allocates_nothing_on_the_audio_thread() {
     let tone = Arc::new(SampleData::from_channels("tone", vec![0.2; 48_000], vec![0.2; 48_000]));
     let make = |n: u64| {
         let mut clips: Vec<Clip> = (0..n).map(|k| pattern_clip(k as usize % 3, k * 4, 4)).collect();
-        clips.push(Clip { track: 5, start: 2, length: 30, offset: 0, source: ClipSource::Audio(tone.clone()) });
+        clips.push(Clip {
+            track: 5,
+            start: 2 * TICKS_PER_STEP,
+            length: 30 * TICKS_PER_STEP,
+            offset: 0,
+            source: ClipSource::Audio(tone.clone()),
+        });
         song(clips, vec![])
     };
     handle.send(Command::SetSong(make(8)));
@@ -596,7 +605,7 @@ fn effect_tails_ring_on_after_the_input_stops() {
 #[test]
 fn playlist_tracks_route_their_audio_clips() {
     let (mut handle, mut engine) = setup(120.0);
-    let clip = Clip { track: 4, start: 0, length: 1, offset: 0, source: ClipSource::Audio(impulse()) };
+    let clip = Clip { track: 4, start: 0, length: TICKS_PER_STEP, offset: 0, source: ClipSource::Audio(impulse()) };
     let mut track_routes = vec![MASTER; 5];
     track_routes[4] = 7;
     handle.send(Command::SetSong(Arc::new(Song { clips: vec![clip], track_routes, ..Song::default() })));
@@ -693,4 +702,44 @@ fn a_tracks_effects_switch_off_together() {
     handle.send(Command::Play);
     assert!((render(&mut engine, 100, 64)[0] - 1.0).abs() < 1e-6, "all the track's effects are off");
     handle.collect_garbage();
+}
+
+#[test]
+fn clips_placed_between_steps_start_on_their_exact_frame() {
+    // 120 BPM: a step is 6000 frames, a tick 250.
+    let (mut handle, mut engine) = setup(120.0);
+    handle.send(Command::SetSample { channel: 0, sample: Some(impulse()) });
+    let t = TICKS_PER_STEP;
+    // An audio clip 4 steps and 5 ticks in; a pattern clip (hitting on its first step) 9 ticks into bar 2.
+    let audio = Clip { track: 1, start: 4 * t + 5, length: t, offset: 0, source: ClipSource::Audio(impulse()) };
+    let mut pattern = pattern_clip(0, 16, 16);
+    pattern.start += 9;
+    handle.send(Command::SetSong(song(vec![audio, pattern], vec![])));
+    handle.send(Command::SetMode(PlayMode::Song));
+    handle.send(Command::Play);
+
+    let reference = hits(&render(&mut engine, 120_000, 512));
+    assert_eq!(reference, vec![24_000 + 5 * 250, 96_000 + 9 * 250]);
+
+    // The same in other block sizes, and at an odd tempo where ticks aren't whole frames.
+    for block in [1, 77, 4096] {
+        let (mut handle, mut engine) = setup(120.0);
+        handle.send(Command::SetSample { channel: 0, sample: Some(impulse()) });
+        let audio = Clip { track: 1, start: 4 * t + 5, length: t, offset: 0, source: ClipSource::Audio(impulse()) };
+        let mut pattern = pattern_clip(0, 16, 16);
+        pattern.start += 9;
+        handle.send(Command::SetSong(song(vec![audio, pattern], vec![])));
+        handle.send(Command::SetMode(PlayMode::Song));
+        handle.send(Command::Play);
+        assert_eq!(hits(&render(&mut engine, 120_000, block)), reference, "block size {block}");
+    }
+
+    let (mut handle, mut engine) = setup(137.0);
+    handle.send(Command::SetSample { channel: 0, sample: Some(impulse()) });
+    let audio = Clip { track: 1, start: 4 * t + 5, length: t, offset: 0, source: ClipSource::Audio(impulse()) };
+    handle.send(Command::SetSong(song(vec![audio], vec![])));
+    handle.send(Command::SetMode(PlayMode::Song));
+    handle.send(Command::Play);
+    let exact = (4.0 * 24.0 + 5.0) * (RATE as f64 * 60.0 / 137.0 / 96.0);
+    assert_eq!(hits(&render(&mut engine, 30_000, 333)), vec![(exact - 1e-6).ceil() as usize]);
 }

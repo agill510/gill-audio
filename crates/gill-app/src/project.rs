@@ -7,7 +7,7 @@ use gill_engine::engine::{MAX_BLOCK, MAX_STEPS, STEPS_PER_BAR};
 use gill_engine::gill_dsp::convolver::{Convolver, IrSender};
 use gill_engine::gill_dsp::eq::Eq as EqEffect;
 use gill_engine::gill_dsp::{Effect, Kind};
-use gill_engine::song::{DEFAULT_TRACKS, MAX_TRACKS};
+use gill_engine::song::{DEFAULT_TRACKS, MAX_TRACKS, TICKS_PER_STEP};
 use gill_engine::{Clip, ClipSource, EFFECT_SLOTS, EffectBox, MASTER, MIXER_TRACKS, Pattern, Routing, SampleData, Song};
 
 pub const DEFAULT_GAIN: f32 = 0.8;
@@ -45,7 +45,7 @@ pub enum ClipKind {
     Audio(Arc<SampleData>),
 }
 
-/// A clip on the playlist; times in steps (sixteenth notes).
+/// A clip on the playlist; times in ticks ([`TICKS_PER_STEP`] to a sixteenth note).
 #[derive(Clone)]
 pub struct ClipUi {
     pub track: usize,
@@ -256,9 +256,9 @@ impl Project {
         }
     }
 
-    /// Where the song ends: the last clip's end, rounded up to a bar.
+    /// Where the song ends, in steps: the last clip's end, rounded up to a bar.
     pub fn end(&self) -> u64 {
-        let last = self.clips.iter().map(ClipUi::end).max().unwrap_or(0);
+        let last = self.clips.iter().map(ClipUi::end).max().unwrap_or(0).div_ceil(TICKS_PER_STEP);
         last.div_ceil(STEPS_PER_BAR as u64).max(1) * STEPS_PER_BAR as u64
     }
 
@@ -285,13 +285,13 @@ impl Project {
         }
     }
 
-    /// A clip's natural length: its pattern's, or as many steps as the sample lasts at `tempo`.
+    /// A clip's natural length in ticks: its pattern's, or as long as the sample lasts at `tempo`.
     pub fn natural_length(&self, kind: &ClipKind, tempo: f64, sample_rate: f64) -> u64 {
         match kind {
-            ClipKind::Pattern(i) => self.patterns.get(*i).map_or(STEPS_PER_BAR, |p| p.length) as u64,
+            ClipKind::Pattern(i) => self.patterns.get(*i).map_or(STEPS_PER_BAR, |p| p.length) as u64 * TICKS_PER_STEP,
             ClipKind::Audio(sample) => {
-                let step_frames = sample_rate * 60.0 / tempo / 4.0;
-                ((sample.frames() as f64 / step_frames).ceil() as u64).max(1)
+                let tick_frames = sample_rate * 60.0 / tempo / 4.0 / TICKS_PER_STEP as f64;
+                ((sample.frames() as f64 / tick_frames).ceil() as u64).max(1)
             }
         }
     }
@@ -331,7 +331,13 @@ mod tests {
     fn song_carries_the_arrangement() {
         let mut project = Project::new();
         project.add_channel(channel("kick"));
-        project.clips.push(ClipUi { track: 2, start: 16, length: 16, offset: 0, kind: ClipKind::Pattern(0) });
+        project.clips.push(ClipUi {
+            track: 2,
+            start: 16 * TICKS_PER_STEP,
+            length: 16 * TICKS_PER_STEP,
+            offset: 0,
+            kind: ClipKind::Pattern(0),
+        });
         project.tracks[2].muted = true;
         let song = project.song();
         assert_eq!(song.patterns.len(), 1);
@@ -368,6 +374,6 @@ mod tests {
         let project = Project::new();
         // One second at 120 BPM is 8 sixteenths.
         let second = Arc::new(SampleData::from_channels("hit", vec![0.0; 48_000], vec![0.0; 48_000]));
-        assert_eq!(project.natural_length(&ClipKind::Audio(second), 120.0, 48_000.0), 8);
+        assert_eq!(project.natural_length(&ClipKind::Audio(second), 120.0, 48_000.0), 8 * TICKS_PER_STEP);
     }
 }
