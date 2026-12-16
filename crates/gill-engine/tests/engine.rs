@@ -628,11 +628,16 @@ fn the_mixer_never_allocates_or_frees_on_the_audio_thread() {
         Some(EffectBox(effect))
     };
 
-    for (slot, kind) in Kind::ALL.into_iter().enumerate() {
+    // A track has eight slots: the ninth effect goes on the master.
+    for (slot, kind) in Kind::ALL.into_iter().take(gill_engine::EFFECT_SLOTS).enumerate() {
         handle.send(Command::SetEffect { track: 1, slot, effect: make(kind) });
     }
 
     handle.send(Command::SetEffect { track: MASTER, slot: 0, effect: make(Kind::Limiter) });
+
+    for kind in Kind::ALL.into_iter().skip(gill_engine::EFFECT_SLOTS) {
+        handle.send(Command::SetEffect { track: MASTER, slot: 1, effect: make(kind) });
+    }
     handle.send(Command::SetMetronome(true));
     handle.send(Command::Play);
     let mut buffer = vec![0.0f32; 2 * 512];

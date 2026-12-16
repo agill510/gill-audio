@@ -48,6 +48,7 @@ fn param(kind_index: c_int, index: c_int) -> Option<&'static ParamInfo> {
         Kind::Chorus => &gill_dsp::chorus::PARAMS,
         Kind::Reverb => &gill_dsp::reverb::PARAMS,
         Kind::Convolver => &gill_dsp::convolver::PARAMS,
+        Kind::Tune => &gill_dsp::tune::PARAMS,
     };
     params.get(usize::try_from(index).ok()?)
 }
@@ -358,7 +359,7 @@ mod tests {
 
     #[test]
     fn describes_every_effect() {
-        assert_eq!(gill_kind_count(), 8);
+        assert_eq!(gill_kind_count(), 9);
 
         for k in 0..gill_kind_count() {
             let count = gill_param_count(k);

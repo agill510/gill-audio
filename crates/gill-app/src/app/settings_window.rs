@@ -40,6 +40,7 @@ fn describe(kind: Kind) -> &'static str {
         Kind::Chorus => "Two to eight voices of chorus width",
         Kind::Reverb => "Algorithmic room and hall reverb",
         Kind::Convolver => "Reverb from impulse responses: built-in spaces or your own",
+        Kind::Tune => "Pitch correction, from natural to hard-tuned, in any key and scale",
     }
 }
 
@@ -184,7 +185,7 @@ impl GillApp {
         ui.add_space(12.0);
         ui.label(
             egui::RichText::new(
-                "The same eight are Gill plugins (VST3, AU) for other DAWs: build them with scripts/install-mac.sh --plugins.",
+                "The same nine are Gill plugins (VST3, AU) for other DAWs: build them with scripts/install-mac.sh --plugins.",
             )
             .font(sans(12.5))
             .color(text_faint()),

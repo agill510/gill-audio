@@ -30,7 +30,8 @@ enum
     GILL_DELAY = 4,
     GILL_CHORUS = 5,
     GILL_REVERB = 6,
-    GILL_CONVOLVER = 7
+    GILL_CONVOLVER = 7,
+    GILL_TUNE = 8
 };
 
 /* Units, which decide how a value is written. */

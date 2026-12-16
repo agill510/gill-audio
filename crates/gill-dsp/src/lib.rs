@@ -20,6 +20,7 @@ pub mod limiter;
 pub mod reverb;
 pub mod saturator;
 pub mod stretch;
+pub mod tune;
 
 pub use params::{ParamInfo, Scale, Unit};
 
@@ -77,11 +78,12 @@ pub enum Kind {
     Chorus,
     Reverb,
     Convolver,
+    Tune,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 8] =
-        [Kind::Eq, Kind::Compressor, Kind::Limiter, Kind::Saturator, Kind::Delay, Kind::Chorus, Kind::Reverb, Kind::Convolver];
+    pub const ALL: [Kind; 9] =
+        [Kind::Eq, Kind::Compressor, Kind::Limiter, Kind::Saturator, Kind::Delay, Kind::Chorus, Kind::Reverb, Kind::Convolver, Kind::Tune];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -93,6 +95,7 @@ impl Kind {
             Kind::Chorus => "Gill-PolyChorus",
             Kind::Reverb => "Gill-Reverb",
             Kind::Convolver => "Gill-Convolver",
+            Kind::Tune => "Gill-Tune",
         }
     }
 
@@ -107,6 +110,7 @@ impl Kind {
             Kind::Chorus => &chorus::PARAMS,
             Kind::Reverb => &reverb::PARAMS,
             Kind::Convolver => &convolver::PARAMS,
+            Kind::Tune => &tune::PARAMS,
         }
     }
 
@@ -131,6 +135,7 @@ impl Kind {
             Kind::Chorus => Box::new(chorus::Chorus::new()),
             Kind::Reverb => Box::new(reverb::Reverb::new()),
             Kind::Convolver => Box::new(convolver::Convolver::new()),
+            Kind::Tune => Box::new(tune::Tune::new()),
         }
     }
 }
