@@ -1,7 +1,7 @@
-#include "AGLookAndFeel.h"
-#include "AGFonts.h"
+#include "GillLookAndFeel.h"
+#include "GillFonts.h"
 
-namespace ag
+namespace gill
 {
 namespace
 {
@@ -13,18 +13,18 @@ namespace
     const juce::Typeface::Ptr& sansTypeface (Weight weight)
     {
         static const juce::Typeface::Ptr faces[] = {
-            loadTypeface (AGFonts::IBMPlexSansLight_ttf, AGFonts::IBMPlexSansLight_ttfSize),
-            loadTypeface (AGFonts::IBMPlexSansRegular_ttf, AGFonts::IBMPlexSansRegular_ttfSize),
-            loadTypeface (AGFonts::IBMPlexSansMedium_ttf, AGFonts::IBMPlexSansMedium_ttfSize),
-            loadTypeface (AGFonts::IBMPlexSansSemiBold_ttf, AGFonts::IBMPlexSansSemiBold_ttfSize),
+            loadTypeface (GillFonts::IBMPlexSansLight_ttf, GillFonts::IBMPlexSansLight_ttfSize),
+            loadTypeface (GillFonts::IBMPlexSansRegular_ttf, GillFonts::IBMPlexSansRegular_ttfSize),
+            loadTypeface (GillFonts::IBMPlexSansMedium_ttf, GillFonts::IBMPlexSansMedium_ttfSize),
+            loadTypeface (GillFonts::IBMPlexSansSemiBold_ttf, GillFonts::IBMPlexSansSemiBold_ttfSize),
         };
         return faces[(int) weight];
     }
 
     const juce::Typeface::Ptr& monoTypeface (bool medium)
     {
-        static const juce::Typeface::Ptr regular = loadTypeface (AGFonts::IBMPlexMonoRegular_ttf, AGFonts::IBMPlexMonoRegular_ttfSize);
-        static const juce::Typeface::Ptr bold = loadTypeface (AGFonts::IBMPlexMonoMedium_ttf, AGFonts::IBMPlexMonoMedium_ttfSize);
+        static const juce::Typeface::Ptr regular = loadTypeface (GillFonts::IBMPlexMonoRegular_ttf, GillFonts::IBMPlexMonoRegular_ttfSize);
+        static const juce::Typeface::Ptr bold = loadTypeface (GillFonts::IBMPlexMonoMedium_ttf, GillFonts::IBMPlexMonoMedium_ttfSize);
         return medium ? bold : regular;
     }
 } // namespace
@@ -51,7 +51,7 @@ void drawFocusRing (juce::Graphics& g, juce::Rectangle<float> bounds, float radi
 }
 
 //==============================================================================
-AGLookAndFeel::AGLookAndFeel()
+GillLookAndFeel::GillLookAndFeel()
 {
     using namespace juce;
 
@@ -79,7 +79,7 @@ AGLookAndFeel::AGLookAndFeel()
     setColour (CaretComponent::caretColourId, palette::accentBright);
 }
 
-void AGLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int width, int height, float sliderPos,
+void GillLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int width, int height, float sliderPos,
                                         float startAngle, float endAngle, juce::Slider& slider)
 {
     const auto bounds = juce::Rectangle<int> (x, y, width, height).toFloat();
@@ -127,7 +127,7 @@ namespace
     }
 } // namespace
 
-void AGLookAndFeel::drawSmallKnob (juce::Graphics& g, juce::Rectangle<float> bounds, float sliderPos, float startAngle,
+void GillLookAndFeel::drawSmallKnob (juce::Graphics& g, juce::Rectangle<float> bounds, float sliderPos, float startAngle,
                                      float endAngle, juce::Slider& slider)
 {
     using namespace juce;
@@ -163,7 +163,7 @@ void AGLookAndFeel::drawSmallKnob (juce::Graphics& g, juce::Rectangle<float> bou
     g.drawText (slider.getTextFromValue (slider.getValue()), bounds.removeFromBottom (18.0f), Justification::centred);
 }
 
-void AGLookAndFeel::drawHeroKnob (juce::Graphics& g, juce::Rectangle<float> bounds, float sliderPos, float startAngle,
+void GillLookAndFeel::drawHeroKnob (juce::Graphics& g, juce::Rectangle<float> bounds, float sliderPos, float startAngle,
                                     float endAngle, juce::Slider& slider)
 {
     using namespace juce;
@@ -230,7 +230,7 @@ void AGLookAndFeel::drawHeroKnob (juce::Graphics& g, juce::Rectangle<float> boun
 }
 
 //==============================================================================
-void AGLookAndFeel::drawLinearSlider (juce::Graphics& g, int, int, int, int, float, float, float, juce::Slider::SliderStyle,
+void GillLookAndFeel::drawLinearSlider (juce::Graphics& g, int, int, int, int, float, float, float, juce::Slider::SliderStyle,
                                         juce::Slider& slider)
 {
     using namespace juce;
@@ -282,7 +282,7 @@ void AGLookAndFeel::drawLinearSlider (juce::Graphics& g, int, int, int, int, flo
     }
 }
 
-void AGLookAndFeel::drawComboBox (juce::Graphics& g, int width, int height, bool, int, int, int, int, juce::ComboBox& box)
+void GillLookAndFeel::drawComboBox (juce::Graphics& g, int width, int height, bool, int, int, int, int, juce::ComboBox& box)
 {
     using namespace juce;
 
@@ -305,37 +305,37 @@ void AGLookAndFeel::drawComboBox (juce::Graphics& g, int width, int height, bool
     g.strokePath (chevron, PathStrokeType (1.4f, PathStrokeType::curved, PathStrokeType::rounded));
 }
 
-juce::Font AGLookAndFeel::getComboBoxFont (juce::ComboBox&)
+juce::Font GillLookAndFeel::getComboBoxFont (juce::ComboBox&)
 {
     return sansFont (14.0f, Weight::medium);
 }
 
-void AGLookAndFeel::positionComboBoxText (juce::ComboBox& box, juce::Label& label)
+void GillLookAndFeel::positionComboBoxText (juce::ComboBox& box, juce::Label& label)
 {
     label.setBounds (10, 1, box.getWidth() - 30, box.getHeight() - 2);
     label.setFont (getComboBoxFont (box));
 }
 
-juce::Font AGLookAndFeel::getPopupMenuFont()
+juce::Font GillLookAndFeel::getPopupMenuFont()
 {
     return sansFont (14.0f);
 }
 
-void AGLookAndFeel::drawPopupMenuBackground (juce::Graphics& g, int width, int height)
+void GillLookAndFeel::drawPopupMenuBackground (juce::Graphics& g, int width, int height)
 {
     g.fillAll (palette::raised);
     g.setColour (palette::lineBright);
     g.drawRect (0, 0, width, height);
 }
 
-void AGLookAndFeel::drawPopupMenuSectionHeader (juce::Graphics& g, const juce::Rectangle<int>& area, const juce::String& sectionName)
+void GillLookAndFeel::drawPopupMenuSectionHeader (juce::Graphics& g, const juce::Rectangle<int>& area, const juce::String& sectionName)
 {
     g.setFont (captionFont (10.5f));
     g.setColour (palette::textDim);
     g.drawFittedText (sectionName.toUpperCase(), area.withTrimmedLeft (12).withTrimmedTop (4), juce::Justification::centredLeft, 1);
 }
 
-void AGLookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& button, const juce::Colour&, bool highlighted, bool down)
+void GillLookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& button, const juce::Colour&, bool highlighted, bool down)
 {
     const auto r = button.getLocalBounds().toFloat().reduced (0.5f);
     const bool on = button.getToggleState();
@@ -348,24 +348,24 @@ void AGLookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& butto
         drawFocusRing (g, r.expanded (0.5f), 6.0f);
 }
 
-juce::Font AGLookAndFeel::getTextButtonFont (juce::TextButton&, int)
+juce::Font GillLookAndFeel::getTextButtonFont (juce::TextButton&, int)
 {
     return sansFont (13.5f, Weight::medium);
 }
 
-void AGLookAndFeel::fillTextEditorBackground (juce::Graphics& g, int width, int height, juce::TextEditor&)
+void GillLookAndFeel::fillTextEditorBackground (juce::Graphics& g, int width, int height, juce::TextEditor&)
 {
     g.setColour (palette::raised);
     g.fillRoundedRectangle (juce::Rectangle<float> ((float) width, (float) height), 4.0f);
 }
 
-void AGLookAndFeel::drawTextEditorOutline (juce::Graphics& g, int width, int height, juce::TextEditor&)
+void GillLookAndFeel::drawTextEditorOutline (juce::Graphics& g, int width, int height, juce::TextEditor&)
 {
     g.setColour (palette::accent.withAlpha (0.8f));
     g.drawRoundedRectangle (juce::Rectangle<float> ((float) width, (float) height).reduced (0.5f), 4.0f, 1.0f);
 }
 
-void AGLookAndFeel::drawCornerResizer (juce::Graphics& g, int w, int h, bool isMouseOver, bool isMouseDragging)
+void GillLookAndFeel::drawCornerResizer (juce::Graphics& g, int w, int h, bool isMouseOver, bool isMouseDragging)
 {
     g.setColour ((isMouseOver || isMouseDragging) ? palette::textDim : palette::textFaint.withAlpha (0.6f));
 
@@ -374,7 +374,7 @@ void AGLookAndFeel::drawCornerResizer (juce::Graphics& g, int w, int h, bool isM
             g.fillEllipse ((float) w - 6.0f - (float) (2 - col) * 5.0f, (float) h - 6.0f - (float) (2 - row) * 5.0f, 2.0f, 2.0f);
 }
 
-juce::Rectangle<int> AGLookAndFeel::getTooltipBounds (const juce::String& tipText, juce::Point<int> screenPos, juce::Rectangle<int> parentArea)
+juce::Rectangle<int> GillLookAndFeel::getTooltipBounds (const juce::String& tipText, juce::Point<int> screenPos, juce::Rectangle<int> parentArea)
 {
     juce::AttributedString text;
     text.append (tipText, sansFont (13.0f), palette::text);
@@ -388,7 +388,7 @@ juce::Rectangle<int> AGLookAndFeel::getTooltipBounds (const juce::String& tipTex
         .constrainedWithin (parentArea);
 }
 
-void AGLookAndFeel::drawTooltip (juce::Graphics& g, const juce::String& tipText, int width, int height)
+void GillLookAndFeel::drawTooltip (juce::Graphics& g, const juce::String& tipText, int width, int height)
 {
     const auto bounds = juce::Rectangle<int> (width, height).toFloat();
     g.setColour (palette::raised);
@@ -402,4 +402,4 @@ void AGLookAndFeel::drawTooltip (juce::Graphics& g, const juce::String& tipText,
     layout.createLayoutWithBalancedLineLengths (text, (float) width - 22.0f);
     layout.draw (g, bounds.reduced (11.0f, 8.0f));
 }
-} // namespace ag
+} // namespace gill

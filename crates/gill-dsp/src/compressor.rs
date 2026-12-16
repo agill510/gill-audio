@@ -1,4 +1,4 @@
-//! AG-Compressor: a stereo-linked feed-forward compressor with a soft knee.
+//! Gill-Compressor: a stereo-linked feed-forward compressor with a soft knee.
 //!
 //! The gain computer and the "smooth decoupled" level detector follow Giannoulis, Massberg and
 //! Reiss, "Digital Dynamic Range Compressor Design: A Tutorial and Analysis" (JAES, 2012).

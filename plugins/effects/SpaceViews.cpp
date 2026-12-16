@@ -1,8 +1,8 @@
-// AG-Delay, AG-PolyChorus, AG-Reverb and AG-Convolver windows.
+// Gill-Delay, Gill-PolyChorus, Gill-Reverb and Gill-Convolver windows.
 
 #include "Views.h"
 
-namespace ag
+namespace gill
 {
 namespace
 {
@@ -37,7 +37,7 @@ namespace
 } // namespace
 
 //==============================================================================
-// AG-Delay
+// Gill-Delay
 
 namespace
 {
@@ -169,7 +169,7 @@ std::unique_ptr<EffectView> makeDelayView (EffectProcessor& p)
 }
 
 //==============================================================================
-// AG-PolyChorus
+// Gill-PolyChorus
 
 namespace
 {
@@ -260,7 +260,7 @@ std::unique_ptr<EffectView> makeChorusView (EffectProcessor& p)
 }
 
 //==============================================================================
-// AG-Reverb
+// Gill-Reverb
 
 namespace
 {
@@ -373,7 +373,7 @@ std::unique_ptr<EffectView> makeReverbView (EffectProcessor& p)
 }
 
 //==============================================================================
-// AG-Convolver
+// Gill-Convolver
 
 namespace
 {
@@ -496,4 +496,4 @@ std::unique_ptr<EffectView> makeConvolverView (EffectProcessor& p)
 {
     return std::make_unique<ConvolverView> (p);
 }
-} // namespace ag
+} // namespace gill

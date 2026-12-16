@@ -1,4 +1,4 @@
-//! The effects' windows, in the AG plugins' style: a wordmark, a display where the effect has one
+//! The effects' windows, in the Gill plugins' style: a wordmark, a display where the effect has one
 //! (the EQ's curve, the compressor's and limiter's meters), then its controls.
 
 use std::sync::Arc;
@@ -244,17 +244,25 @@ fn effect_contents(ui: &mut egui::Ui, effect: &EffectUi, tempo: f64, actions: &m
     }
 }
 
-/// "AG-NAME" in the plugins' wordmark, the bypass switch and Reset.
+/// "GILL-NAME" in the plugins' wordmark, the bypass switch and Reset.
 fn header(ui: &mut egui::Ui, effect: &EffectUi, actions: &mut Vec<Action>) {
     ui.horizontal(|ui| {
-        let name = effect.kind.name();
-        let galley = {
+        // Smaller for the long names, so the wordmark always clears BYPASS and Reset.
+        let wordmark = |ui: &mut egui::Ui, size: f32| {
             let mut job = egui::text::LayoutJob::default();
-            let format = |color| egui::TextFormat { font_id: sans_semibold(22.0), color, extra_letter_spacing: 3.0, ..Default::default() };
-            job.append("AG", 0.0, format(accent()));
-            job.append(&name[2..].to_uppercase(), 0.0, format(text()));
+            let format =
+                |color| egui::TextFormat { font_id: sans_semibold(size), color, extra_letter_spacing: size * 0.14, ..Default::default() };
+            job.append("GILL", 0.0, format(accent()));
+            job.append(&format!("-{}", effect.kind.short_name()).to_uppercase(), 0.0, format(text()));
             ui.fonts_mut(|f| f.layout_job(job))
         };
+        let room = (ui.available_width() - 150.0).max(80.0);
+        let mut galley = wordmark(ui, 22.0);
+
+        if galley.size().x > room {
+            galley = wordmark(ui, (22.0 * room / galley.size().x).max(13.0));
+        }
+
         let (rect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
         ui.painter().galley(rect.min, galley, text());
 

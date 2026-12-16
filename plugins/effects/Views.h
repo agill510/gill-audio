@@ -4,7 +4,7 @@
 
 #include "EffectView.h"
 
-namespace ag
+namespace gill
 {
 std::unique_ptr<EffectView> makeEqView (EffectProcessor&);
 std::unique_ptr<EffectView> makeCompressorView (EffectProcessor&);
@@ -78,4 +78,4 @@ namespace draw
         return (value < -0.05f ? juce::String::fromUTF8 ("\xe2\x88\x92") : juce::String()) + text + " dB";
     }
 } // namespace draw
-} // namespace ag
+} // namespace gill

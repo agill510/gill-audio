@@ -4,7 +4,7 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
-namespace ag
+namespace gill
 {
 /** The header's preset control: the loaded preset's name (click it to rename; the new name is
     saved straight away), a dot when the settings have moved off it, a chevron that lists the
@@ -53,4 +53,4 @@ private:
     juce::TextButton saveButton { "Save" };
     juce::Rectangle<int> field;
 };
-} // namespace ag
+} // namespace gill

@@ -1,13 +1,13 @@
 #include "PresetManager.h"
 
-namespace ag
+namespace gill
 {
 namespace
 {
     const juce::Identifier nameProperty ("presetName");
     const juce::Identifier factoryProperty ("presetFactory");
     const juce::Identifier fileProperty ("presetFile");
-    const juce::Identifier rootTag ("AGPreset");
+    const juce::Identifier rootTag ("AGPreset"); // as preset files have said since the plugins were AG-*
 
     /** A name that works as a file name everywhere, without the spaces a user typed at either end. */
     juce::String cleanName (const juce::String& name)
@@ -28,7 +28,15 @@ juce::File PresetManager::defaultDirectory (const juce::String& plugin)
    #if JUCE_MAC
     base = base.getChildFile ("Application Support");
    #endif
-    return base.getChildFile ("AG Plugins").getChildFile (plugin).getChildFile ("Presets");
+    const auto presets = base.getChildFile ("Gill Plugins").getChildFile (plugin).getChildFile ("Presets");
+
+    // Presets saved when the plugins were called AG-* come along the first time.
+    const auto old = base.getChildFile ("AG Plugins").getChildFile (plugin.replace ("Gill-", "AG-")).getChildFile ("Presets");
+
+    if (! presets.exists() && old.isDirectory())
+        old.copyDirectoryTo (presets);
+
+    return presets;
 }
 
 std::map<juce::String, float> PresetManager::factoryValues (int index) const
@@ -314,4 +322,4 @@ std::map<juce::String, float> PresetManager::read (const juce::File& file)
 
     return values;
 }
-} // namespace ag
+} // namespace gill

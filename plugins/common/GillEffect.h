@@ -5,7 +5,7 @@
 #include <gill_dsp.h>
 #include <juce_audio_processors/juce_audio_processors.h>
 
-namespace ag
+namespace gill
 {
 /** Reads text from one of the bridge's "write into a buffer" functions. */
 template <typename Function>
@@ -80,4 +80,4 @@ private:
 
 /** The host parameters, built from the effect's own table: same ids, ranges, knob travel and text. */
 juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout (int kind);
-} // namespace ag
+} // namespace gill

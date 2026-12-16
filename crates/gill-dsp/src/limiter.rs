@@ -1,4 +1,4 @@
-//! AG-Limiter: a look-ahead brickwall limiter. No sample ever leaves above the ceiling.
+//! Gill-Limiter: a look-ahead brickwall limiter. No sample ever leaves above the ceiling.
 //!
 //! The gain each sample needs is held at its minimum over the look-ahead window, released slowly,
 //! then smoothed with a moving average as long as the window. The audio is delayed by the same

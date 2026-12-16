@@ -1,6 +1,6 @@
 name: Build
 
-# Builds "Gill Audio.app" and the AG plugins for macOS (Apple Silicon and Intel) when you ask for
+# Builds "Gill Audio.app" and the Gill plugins for macOS (Apple Silicon and Intel) when you ask for
 # it: Actions tab > Build > Run workflow. They are then downloads on that run's page (Artifacts).
 #
 # Only on request, never on push: in a private repository GitHub counts each macOS minute as ten
@@ -41,8 +41,8 @@ jobs:
           path: dist/Gill-Audio-macOS.zip
 
   plugins-macos:
-    # The AG effect plugins (VST3 and AU, Apple Silicon and Intel): built, loaded in a host,
-    # checked by Apple's AU validator, and kept as a zip (Artifacts: AG-Plugins-macOS).
+    # The Gill effect plugins (VST3 and AU, Apple Silicon and Intel): built, loaded in a host,
+    # checked by Apple's AU validator, and kept as a zip (Artifacts: Gill-Plugins-macOS).
     runs-on: macos-latest
     timeout-minutes: 45
 
@@ -53,15 +53,15 @@ jobs:
         run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
 
       - name: Configure (downloads JUCE)
-        run: cmake -S plugins -B plugins/build -DCMAKE_BUILD_TYPE=Release -DAG_COPY_PLUGINS=ON
+        run: cmake -S plugins -B plugins/build -DCMAKE_BUILD_TYPE=Release -DGILL_COPY_PLUGINS=ON
 
       - name: Build
         run: cmake --build plugins/build --config Release --parallel
 
       - name: Load each plugin in a host
         run: |
-          for plugin in plugins/build/AG_*_artefacts/Release/VST3/*.vst3; do
-            plugins/build/AGTool_artefacts/Release/AGTool --host "$PWD/$plugin"
+          for plugin in plugins/build/Gill_*_artefacts/Release/VST3/*.vst3; do
+            plugins/build/GillTool_artefacts/Release/GillTool --host "$PWD/$plugin"
           done
 
       - name: Apple AU validation
@@ -72,13 +72,13 @@ jobs:
           done
 
       - name: Screenshots of every window
-        run: plugins/build/AGTool_artefacts/Release/AGTool --snapshot dist/screenshots 2
+        run: plugins/build/GillTool_artefacts/Release/GillTool --snapshot dist/screenshots 2
 
       - name: Package
         run: |
-          stage=dist/AG-Plugins-macOS
+          stage=dist/Gill-Plugins-macOS
           mkdir -p "$stage"
-          for bundle in plugins/build/AG_*_artefacts/Release/VST3/*.vst3 plugins/build/AG_*_artefacts/Release/AU/*.component; do
+          for bundle in plugins/build/Gill_*_artefacts/Release/VST3/*.vst3 plugins/build/Gill_*_artefacts/Release/AU/*.component; do
             ditto "$bundle" "$stage/$(basename "$bundle")"
             codesign --force --deep --sign - "$stage/$(basename "$bundle")"
           done
@@ -86,5 +86,5 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: AG-Plugins-macOS
-          path: dist/AG-Plugins-macOS
+          name: Gill-Plugins-macOS
+          path: dist/Gill-Plugins-macOS

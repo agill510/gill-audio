@@ -1,8 +1,8 @@
-// AG-EQ, AG-Compressor, AG-Limiter and AG-Saturator windows.
+// Gill-EQ, Gill-Compressor, Gill-Limiter and Gill-Saturator windows.
 
 #include "Views.h"
 
-namespace ag
+namespace gill
 {
 namespace
 {
@@ -40,7 +40,7 @@ namespace
 } // namespace
 
 //==============================================================================
-// AG-EQ
+// Gill-EQ
 
 namespace
 {
@@ -446,7 +446,7 @@ std::unique_ptr<EffectView> makeEqView (EffectProcessor& p)
 }
 
 //==============================================================================
-// AG-Compressor
+// Gill-Compressor
 
 namespace
 {
@@ -585,7 +585,7 @@ std::unique_ptr<EffectView> makeCompressorView (EffectProcessor& p)
 }
 
 //==============================================================================
-// AG-Limiter
+// Gill-Limiter
 
 namespace
 {
@@ -680,7 +680,7 @@ std::unique_ptr<EffectView> makeLimiterView (EffectProcessor& p)
 }
 
 //==============================================================================
-// AG-Saturator
+// Gill-Saturator
 
 namespace
 {
@@ -767,4 +767,4 @@ std::unique_ptr<EffectView> makeSaturatorView (EffectProcessor& p)
 {
     return std::make_unique<SaturatorView> (p);
 }
-} // namespace ag
+} // namespace gill

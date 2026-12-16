@@ -2,7 +2,7 @@
 # Builds Gill Audio on this Mac, puts it in Applications and opens it.
 #
 #   scripts/install-mac.sh             the app
-#   scripts/install-mac.sh --plugins   the app, and the AG plugins (VST3 and AU; needs CMake)
+#   scripts/install-mac.sh --plugins   the app, and the Gill plugins (VST3 and AU; needs CMake)
 #
 # Run it again after getting new code to update. An app built on your own Mac isn't blocked by
 # macOS the way a downloaded one is.
@@ -59,9 +59,14 @@ if [[ "${1:-}" == "--plugins" ]]; then
     fi
 
     rustup target add aarch64-apple-darwin x86_64-apple-darwin
-    echo "Building the AG plugins (the first time downloads JUCE and takes a while)..."
+    echo "Building the Gill plugins (the first time downloads JUCE and takes a while)..."
     cmake -S plugins -B plugins/build -DCMAKE_BUILD_TYPE=Release
     cmake --build plugins/build --config Release --parallel
+
+    # The same plugins under their old names (AG-EQ...): gone, so DAWs don't list each one twice.
+    for name in EQ Compressor Limiter Saturator Delay PolyChorus Reverb Convolver; do
+        rm -rf "$HOME/Library/Audio/Plug-Ins/VST3/AG-$name.vst3" "$HOME/Library/Audio/Plug-Ins/Components/AG-$name.component"
+    done
     echo "Installed the plugins in ~/Library/Audio/Plug-Ins (VST3 and Components). Rescan them in your DAW."
 fi
 

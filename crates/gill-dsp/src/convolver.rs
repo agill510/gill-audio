@@ -1,4 +1,4 @@
-//! AG-Convolver: reverb from an impulse response (a recording of a space), by uniformly partitioned
+//! Gill-Convolver: reverb from an impulse response (a recording of a space), by uniformly partitioned
 //! FFT convolution. The output runs one partition (256 frames) behind the input, reported as
 //! latency so hosts line it up.
 //!

@@ -1,8 +1,8 @@
-// AGTool: pictures of every plugin window, and a check that a built plugin loads and works.
+// GillTool: pictures of every plugin window, and a check that a built plugin loads and works.
 //
-//   AGTool --snapshot <folder> [scale]   each effect's window with a showcase preset and a drum loop
-//                                        running through it, as <folder>/AG-<Name>.png (scale 2 = Retina)
-//   AGTool --host <plugin.vst3>          loads the plugin in a minimal host: parameters, latency,
+//   GillTool --snapshot <folder> [scale]   each effect's window with a showcase preset and a drum loop
+//                                        running through it, as <folder>/Gill-<Name>.png (scale 2 = Retina)
+//   GillTool --host <plugin.vst3>          loads the plugin in a minimal host: parameters, latency,
 //                                        audio through it, editor
 
 #include "EffectView.h"
@@ -13,7 +13,7 @@
 
 namespace
 {
-using namespace ag;
+using namespace gill;
 
 /** A drum-ish loop at 120 BPM: a kick on every beat, a snare on 2 and 4, hats on the eighths,
     over a quiet held chord, so meters and tails have something to show. */
@@ -187,6 +187,6 @@ int main (int argc, char* argv[])
     if (args[1] == "--host" && args.size() >= 3)
         return hostCheck (args[2]);
 
-    std::printf ("AGTool --snapshot <folder> [scale] | --host <plugin>\n");
+    std::printf ("GillTool --snapshot <folder> [scale] | --host <plugin>\n");
     return 2;
 }

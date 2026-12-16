@@ -1,4 +1,4 @@
-//! AG-EQ: a seven-band parametric equaliser. Low cut, low shelf, three bells, high shelf, high cut.
+//! Gill-EQ: a seven-band parametric equaliser. Low cut, low shelf, three bells, high shelf, high cut.
 
 use crate::Effect;
 use crate::biquad::{Biquad, Coefficients, Shape, butterworth_q};

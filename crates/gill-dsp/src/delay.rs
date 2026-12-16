@@ -1,4 +1,4 @@
-//! AG-Delay: a stereo or ping-pong echo, free or synced to the song's tempo, with filters in the
+//! Gill-Delay: a stereo or ping-pong echo, free or synced to the song's tempo, with filters in the
 //! feedback so the repeats darken or thin out like a tape echo.
 
 use crate::Effect;

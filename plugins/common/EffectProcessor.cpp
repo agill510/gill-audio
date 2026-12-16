@@ -2,7 +2,7 @@
 
 #include <juce_audio_formats/juce_audio_formats.h>
 
-namespace ag
+namespace gill
 {
 namespace
 {
@@ -76,6 +76,7 @@ EffectProcessor::EffectProcessor (int effectKind)
                           .withInput ("Input", juce::AudioChannelSet::stereo(), true)
                           .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
       kind (effectKind),
+      // "AGEffect": the tag saved plugin states carry since the plugins were called AG-*; kept so they load.
       apvts (*this, nullptr, "AGEffect", createParameterLayout (effectKind)),
       presets (apvts, allIds (effectKind), factoryPresetsFor (effectKind), PresetManager::defaultDirectory (kindName (effectKind))),
       fx (effectKind)
@@ -267,4 +268,4 @@ void EffectProcessor::setStateInformation (const void* data, int size)
             loadImpulseResponse (file, false);
     }
 }
-} // namespace ag
+} // namespace gill

@@ -1,7 +1,7 @@
 #include "PresetBar.h"
-#include "AGLookAndFeel.h"
+#include "GillLookAndFeel.h"
 
-namespace ag
+namespace gill
 {
 namespace
 {
@@ -274,4 +274,4 @@ void PresetBar::ChevronButton::paintButton (juce::Graphics& g, bool highlighted,
     if (hasKeyboardFocus (false))
         drawFocusRing (g, r, 4.0f);
 }
-} // namespace ag
+} // namespace gill

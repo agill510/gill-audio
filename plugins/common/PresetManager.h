@@ -2,7 +2,7 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
-namespace ag
+namespace gill
 {
 /** A factory preset: a name and the values it sets (parameters it doesn't name get their defaults). */
 struct FactoryPreset
@@ -35,7 +35,8 @@ public:
         `directory` (see `defaultDirectory`). */
     PresetManager (juce::AudioProcessorValueTreeState&, juce::StringArray parameterIds, std::vector<FactoryPreset> factory, juce::File directory);
 
-    /** ~/Library/Application Support/AG Plugins/<plugin>/Presets on a Mac, the same under the user's app data elsewhere. */
+    /** ~/Library/Application Support/Gill Plugins/<plugin>/Presets on a Mac, the same under the user's app data elsewhere
+        (presets from the AG Plugins folder are copied over the first time). */
     static juce::File defaultDirectory (const juce::String& plugin);
 
     const juce::StringArray& parameterIds() const { return ids; }
@@ -87,4 +88,4 @@ private:
     std::vector<FactoryPreset> factory;
     juce::File directory;
 };
-} // namespace ag
+} // namespace gill

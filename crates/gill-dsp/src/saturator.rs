@@ -1,4 +1,4 @@
-//! AG-Saturator: drive into a tape, tube or hard-clip curve, run at four times the sample rate so
+//! Gill-Saturator: drive into a tape, tube or hard-clip curve, run at four times the sample rate so
 //! the new harmonics don't fold back down as aliasing, then a tone tilt and a dry/wet mix.
 
 use crate::Effect;

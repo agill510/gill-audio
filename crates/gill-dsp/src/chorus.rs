@@ -1,4 +1,4 @@
-//! AG-PolyChorus: two to eight chorus voices, each a delay swept by its own LFO (spread in phase
+//! Gill-PolyChorus: two to eight chorus voices, each a delay swept by its own LFO (spread in phase
 //! and slightly in rate, so they never line up), placed across the stereo field.
 
 use crate::Effect;

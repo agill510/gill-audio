@@ -1,4 +1,4 @@
-/* Gill's effects, for C and C++ (the AG plugins). Implemented in Rust: crates/gill-dsp-ffi.
+/* Gill's effects, for C and C++ (the Gill plugins). Implemented in Rust: crates/gill-dsp-ffi.
  *
  * Threads:
  *  - gill_kind_*, gill_param_* and the curve functions are pure: any thread.

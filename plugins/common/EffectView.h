@@ -1,12 +1,12 @@
 #pragma once
 
-#include "AGLookAndFeel.h"
+#include "GillLookAndFeel.h"
 #include "EffectProcessor.h"
 #include "PresetBar.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
-namespace ag
+namespace gill
 {
 /** A slider that takes keyboard focus (arrow keys move it) and moves five times slower when a drag
     starts with Shift held. */
@@ -146,10 +146,10 @@ public:
 
 private:
     EffectProcessor& effect;
-    AGLookAndFeel lookAndFeel;
+    GillLookAndFeel lookAndFeel;
     std::unique_ptr<EffectView> view;
     juce::TooltipWindow tooltips { this, 700 };
     int baseWidth, baseHeight;
     bool rememberSize = false;
 };
-} // namespace ag
+} // namespace gill

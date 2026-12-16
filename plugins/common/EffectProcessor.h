@@ -7,12 +7,12 @@
 #include <array>
 #include <atomic>
 
-namespace ag
+namespace gill
 {
 /** Factory presets for each effect (Presets.cpp). */
 std::vector<FactoryPreset> factoryPresetsFor (int kind);
 
-/** Any of the AG effects as a plugin: the Rust effect does the sound, this connects it to the host. */
+/** Any of the Gill effects as a plugin: the Rust effect does the sound, this connects it to the host. */
 class EffectProcessor : public juce::AudioProcessor
 {
 public:
@@ -76,4 +76,4 @@ private:
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (EffectProcessor)
 };
-} // namespace ag
+} // namespace gill

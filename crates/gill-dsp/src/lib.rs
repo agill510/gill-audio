@@ -1,4 +1,4 @@
-//! Gill's effects: the sound processing behind both Gill Audio's built-in effects and the AG
+//! Gill's effects: the sound processing behind both Gill Audio's built-in effects and the Gill
 //! plugins (VST3/AU). No UI and no I/O here.
 //!
 //! Every effect works the same way:
@@ -85,14 +85,14 @@ impl Kind {
 
     pub fn name(self) -> &'static str {
         match self {
-            Kind::Eq => "AG-EQ",
-            Kind::Compressor => "AG-Compressor",
-            Kind::Limiter => "AG-Limiter",
-            Kind::Saturator => "AG-Saturator",
-            Kind::Delay => "AG-Delay",
-            Kind::Chorus => "AG-PolyChorus",
-            Kind::Reverb => "AG-Reverb",
-            Kind::Convolver => "AG-Convolver",
+            Kind::Eq => "Gill-EQ",
+            Kind::Compressor => "Gill-Compressor",
+            Kind::Limiter => "Gill-Limiter",
+            Kind::Saturator => "Gill-Saturator",
+            Kind::Delay => "Gill-Delay",
+            Kind::Chorus => "Gill-PolyChorus",
+            Kind::Reverb => "Gill-Reverb",
+            Kind::Convolver => "Gill-Convolver",
         }
     }
 
@@ -110,9 +110,15 @@ impl Kind {
         }
     }
 
-    /// The name without the "AG-" prefix, for tight spaces.
+    /// The name without the "Gill-" prefix, for tight spaces.
     pub fn short_name(self) -> &'static str {
-        &self.name()[3..]
+        self.name().split_once('-').map_or(self.name(), |(_, short)| short)
+    }
+
+    /// The effect a name stands for: "Gill-EQ", or "AG-EQ" as the effects were called before.
+    pub fn from_name(name: &str) -> Option<Kind> {
+        let short = name.strip_prefix("Gill-").or_else(|| name.strip_prefix("AG-"))?;
+        Kind::ALL.into_iter().find(|k| k.short_name() == short)
     }
 
     pub fn create(self) -> Box<dyn Effect> {
@@ -190,5 +196,22 @@ pub(crate) mod testing {
                 reference.0.iter().zip(&other.0).chain(reference.1.iter().zip(&other.1)).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
             assert!(worst < 1e-5, "block size {block} changes the output by {worst}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Kind;
+
+    #[test]
+    fn names_old_and_new_find_their_effect() {
+        for kind in Kind::ALL {
+            assert_eq!(Kind::from_name(kind.name()), Some(kind));
+            assert_eq!(Kind::from_name(&format!("AG-{}", kind.short_name())), Some(kind));
+        }
+
+        assert_eq!(Kind::Limiter.name(), "Gill-Limiter");
+        assert_eq!(Kind::Limiter.short_name(), "Limiter");
+        assert_eq!(Kind::from_name("Limiter"), None);
     }
 }

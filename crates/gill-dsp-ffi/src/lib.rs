@@ -1,4 +1,4 @@
-//! A C interface to Gill's effects, for the AG plugins (C++/JUCE). See `include/gill_dsp.h`.
+//! A C interface to Gill's effects, for the Gill plugins (C++/JUCE). See `include/gill_dsp.h`.
 //!
 //! Threads: the description functions (`gill_kind_*`, `gill_param_*`, the curves) are pure and safe
 //! from any thread. A `GillFx` must only be used by one thread at a time: the plugin's audio thread
@@ -373,7 +373,7 @@ mod tests {
             }
         }
 
-        assert_eq!(text(|b, s| unsafe { gill_kind_name(0, b, s) }), "AG-EQ");
+        assert_eq!(text(|b, s| unsafe { gill_kind_name(0, b, s) }), "Gill-EQ");
         assert_eq!(text(|b, s| unsafe { gill_param_format(1, 1, 20.0, b, s) }), "\u{221e}:1");
         assert_eq!(gill_param_count(99), 0);
     }

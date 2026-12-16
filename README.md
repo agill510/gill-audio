@@ -16,14 +16,14 @@ versions (VST3 and AU, for FL Studio, Ableton, Logic and Reason).
 
 | Effect | What it does |
 | --- | --- |
-| **AG-EQ** | Seven bands: low cut and high cut (12, 24 or 48 dB/oct), low and high shelf, three bells. Draws its own curve. |
-| **AG-Compressor** | Threshold, ratio (to ∞:1), soft knee, attack, release, makeup, mix; peak or RMS detection; gain-reduction meter. |
-| **AG-Limiter** | Look-ahead brickwall (1.5 ms): no sample ever goes over the ceiling. Gain, ceiling, release. |
-| **AG-Saturator** | Tape, tube or hard clip, run at 4x the sample rate to keep aliasing down. Drive, tone, output, mix. |
-| **AG-Delay** | Stereo or ping-pong, free time or synced to the tempo (1/32 to 1/1, triplets, dotted). Filters in the repeats. |
-| **AG-PolyChorus** | Two to eight voices, each with its own sweep, spread across the stereo field. |
-| **AG-Reverb** | Eight-line feedback delay network: predelay, size, decay time, damping, diffusion, width, modulation. |
-| **AG-Convolver** | Reverb from impulse responses: Room, Hall and Plate built in, or load your own. |
+| **Gill-EQ** | Seven bands: low cut and high cut (12, 24 or 48 dB/oct), low and high shelf, three bells. Draws its own curve. |
+| **Gill-Compressor** | Threshold, ratio (to ∞:1), soft knee, attack, release, makeup, mix; peak or RMS detection; gain-reduction meter. |
+| **Gill-Limiter** | Look-ahead brickwall (1.5 ms): no sample ever goes over the ceiling. Gain, ceiling, release. |
+| **Gill-Saturator** | Tape, tube or hard clip, run at 4x the sample rate to keep aliasing down. Drive, tone, output, mix. |
+| **Gill-Delay** | Stereo or ping-pong, free time or synced to the tempo (1/32 to 1/1, triplets, dotted). Filters in the repeats. |
+| **Gill-PolyChorus** | Two to eight voices, each with its own sweep, spread across the stereo field. |
+| **Gill-Reverb** | Eight-line feedback delay network: predelay, size, decay time, damping, diffusion, width, modulation. |
+| **Gill-Convolver** | Reverb from impulse responses: Room, Hall and Plate built in, or load your own. |
 
 Every effect: settings glide so moving a knob never clicks, the result doesn't depend on the
 host's buffer size, and processing never allocates memory (tested under random automation).
@@ -44,7 +44,7 @@ cmake --build plugins/build --config Release --parallel
 ```
 
 The plugins install into `~/Library/Audio/Plug-Ins/VST3` and `Components`; rescan in your DAW.
-`plugins/build/AGTool_artefacts/Release/AGTool --snapshot <folder>` saves a picture of every window.
+`plugins/build/GillTool_artefacts/Release/GillTool --snapshot <folder>` saves a picture of every window.
 
 ## Run it on a Mac
 
@@ -64,7 +64,7 @@ scripts/install-mac.sh
 ```
 
 The first build takes a few minutes; then Gill Audio is in Applications and opens. Add
-`--plugins` to build the AG plugins too (VST3 and AU, for FL Studio, Ableton and Reason; needs
+`--plugins` to build the Gill plugins too (VST3 and AU, for FL Studio, Ableton and Reason; needs
 [CMake](https://cmake.org/download)).
 
 **To give it to a friend:** `scripts/make-dmg.sh` makes `dist/Gill-Audio-<version>.dmg` (for Apple
@@ -125,7 +125,7 @@ Like FL Studio: make patterns in the channel rack, arrange them on the playlist.
 ## How it's built
 
 ```
-crates/gill-dsp      the effects (shared with the AG plugins). No UI.
+crates/gill-dsp      the effects (shared with the Gill plugins). No UI.
 crates/gill-engine   the audio engine: transport, sequencer, sampler, mixer, sample loading. No UI.
 crates/gill-app      the app: window and controls (egui), audio output (cpal).
 scripts/             building the macOS app (its icon: crates/gill-app/assets/icon, drawn by draw-icon.js)

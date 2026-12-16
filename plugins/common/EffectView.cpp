@@ -1,6 +1,6 @@
 #include "EffectView.h"
 
-namespace ag
+namespace gill
 {
 namespace
 {
@@ -250,19 +250,19 @@ void EffectView::paint (juce::Graphics& g)
     using namespace juce;
     g.fillAll (palette::background);
 
-    // Wordmark: AG in blue, the rest in white, then the version in mono.
+    // Wordmark: GILL in blue, the rest in white, then the version in mono.
     const auto name = kindName (processor.kind);
     const auto font = sansFont (22.0f, Weight::semibold).withExtraKerningFactor (0.1f);
     AttributedString wordmark;
-    wordmark.append ("AG", font, palette::accent);
-    wordmark.append (name.fromFirstOccurrenceOf ("AG", false, false).toUpperCase(), font, palette::text);
+    wordmark.append ("GILL", font, palette::accent);
+    wordmark.append (name.fromFirstOccurrenceOf ("Gill", false, false).toUpperCase(), font, palette::text);
     wordmark.setJustification (Justification::centredLeft);
     wordmark.draw (g, Rectangle<float> ((float) margin, (float) headerY, 320.0f, (float) headerHeight));
 
     const float width = GlyphArrangement::getStringWidth (font, name.toUpperCase());
     g.setColour (palette::textFaint);
     g.setFont (captionFont (10.5f));
-    g.drawText ("v" AG_PLUGINS_VERSION, Rectangle<float> ((float) margin + width + 12.0f, (float) headerY + 2.0f, 60.0f, (float) headerHeight),
+    g.drawText ("v" GILL_PLUGINS_VERSION, Rectangle<float> ((float) margin + width + 12.0f, (float) headerY + 2.0f, 60.0f, (float) headerHeight),
                 Justification::centredLeft);
 
     g.setColour (palette::line);
@@ -311,4 +311,4 @@ juce::AudioProcessorEditor* EffectProcessor::createEditor()
 {
     return new EffectEditor (*this);
 }
-} // namespace ag
+} // namespace gill

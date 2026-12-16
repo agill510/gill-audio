@@ -111,7 +111,7 @@ pub struct MixerTrackFile {
 
 #[derive(Serialize, Deserialize)]
 pub struct EffectFile {
-    /// The effect's name ("AG-EQ"...).
+    /// The effect's name ("Gill-EQ"...; older projects say "AG-EQ").
     pub kind: String,
     pub bypassed: bool,
     /// By parameter id, so effects can gain parameters without breaking old projects.
@@ -133,7 +133,7 @@ impl EffectFile {
     /// The effect, with its impulse response from `impulse` (by path) if it uses one of your own.
     /// `None` for an effect this version doesn't know.
     pub fn to_effect(&self, sample_rate: f64, project_dir: &Path, impulse: impl Fn(&Path) -> Option<Arc<PreparedIr>>) -> Option<EffectUi> {
-        let kind = Kind::ALL.into_iter().find(|k| k.name() == self.kind)?;
+        let kind = Kind::from_name(&self.kind)?;
         let mut ui = EffectUi::new(kind, sample_rate);
         ui.bypassed = self.bypassed;
 
@@ -443,6 +443,16 @@ mod tests {
         let eq = back.mixer[1].effects[2].as_ref().unwrap();
         assert_eq!(eq.values[gill_engine::gill_dsp::eq::p::BELL1 + 2], 4.5);
         assert!(back.routing.sends_to(1, 9) && back.routing.sends_to(1, gill_engine::MASTER));
+    }
+
+    #[test]
+    fn effects_saved_under_their_old_names_still_load() {
+        let effect = EffectUi::new(Kind::Limiter, 48_000.0);
+        let mut file = EffectFile::from_effect(&effect, Path::new("/"));
+        assert_eq!(file.kind, "Gill-Limiter");
+        file.kind = "AG-Limiter".into();
+        let back = file.to_effect(48_000.0, Path::new("/"), |_| None).unwrap();
+        assert_eq!(back.kind, Kind::Limiter);
     }
 
     #[test]

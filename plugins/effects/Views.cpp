@@ -1,6 +1,6 @@
 #include "Views.h"
 
-namespace ag
+namespace gill
 {
 std::unique_ptr<EffectView> createView (EffectProcessor& p)
 {
@@ -24,4 +24,4 @@ std::unique_ptr<EffectView> createView (EffectProcessor& p)
     view->refresh();
     return view;
 }
-} // namespace ag
+} // namespace gill

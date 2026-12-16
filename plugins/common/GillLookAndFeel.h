@@ -2,7 +2,7 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
-namespace ag
+namespace gill
 {
 /** AG-Tune's colours: black and blue. The ground is near black, controls sit one step lighter,
     text is a cool white in two strengths, and blue goes on the things that matter: the corrected
@@ -52,10 +52,10 @@ void drawFocusRing (juce::Graphics&, juce::Rectangle<float> bounds, float radius
       "hero"       large style with the value inside and end labels
       "bipolar"    value arc grows from the centre
       "startLabel" / "endLabel"   text under the two ends of the arc (hero only) */
-class AGLookAndFeel final : public juce::LookAndFeel_V4
+class GillLookAndFeel final : public juce::LookAndFeel_V4
 {
 public:
-    AGLookAndFeel();
+    GillLookAndFeel();
 
     void drawRotarySlider (juce::Graphics&, int x, int y, int width, int height, float sliderPos,
                            float rotaryStartAngle, float rotaryEndAngle, juce::Slider&) override;
@@ -89,4 +89,4 @@ private:
     void drawSmallKnob (juce::Graphics&, juce::Rectangle<float>, float sliderPos, float startAngle, float endAngle, juce::Slider&);
     void drawHeroKnob (juce::Graphics&, juce::Rectangle<float>, float sliderPos, float startAngle, float endAngle, juce::Slider&);
 };
-} // namespace ag
+} // namespace gill

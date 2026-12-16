@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
-# The AG effect plugins: AG-EQ, AG-Compressor, AG-Limiter, AG-Saturator, AG-Delay, AG-PolyChorus,
-# AG-Reverb and AG-Convolver. Each is the same C++ shell around one of the Rust effects in
+# The Gill effect plugins: Gill-EQ, Gill-Compressor, Gill-Limiter, Gill-Saturator, Gill-Delay,
+# Gill-PolyChorus, Gill-Reverb and Gill-Convolver. Each is the same C++ shell around one of the Rust effects in
 # crates/gill-dsp, so the plugins sound exactly like Gill Audio's built-in effects.
 
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version")
@@ -13,16 +13,16 @@ endif()
 
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
-project(AGPlugins VERSION 0.1.0 LANGUAGES C CXX)
+project(GillPlugins VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # JUCE: a local checkout if given, otherwise the pinned release (same as AG-Tune).
-set(AG_JUCE_DIR "" CACHE PATH "Local JUCE checkout")
+set(GILL_JUCE_DIR "" CACHE PATH "Local JUCE checkout")
 
-if(AG_JUCE_DIR)
-    add_subdirectory("${AG_JUCE_DIR}" JUCE)
+if(GILL_JUCE_DIR)
+    add_subdirectory("${GILL_JUCE_DIR}" JUCE)
 else()
     include(FetchContent)
     FetchContent_Declare(JUCE GIT_REPOSITORY https://github.com/juce-framework/JUCE.git GIT_TAG 9.0.4 GIT_SHALLOW TRUE)
@@ -83,9 +83,9 @@ endif()
 
 # --- Shared code -----------------------------------------------------------------------------
 
-juce_add_binary_data(AGFonts
-    HEADER_NAME AGFonts.h
-    NAMESPACE AGFonts
+juce_add_binary_data(GillFonts
+    HEADER_NAME GillFonts.h
+    NAMESPACE GillFonts
     SOURCES
         fonts/IBMPlexSans-Light.ttf
         fonts/IBMPlexSans-Regular.ttf
@@ -93,10 +93,10 @@ juce_add_binary_data(AGFonts
         fonts/IBMPlexSans-SemiBold.ttf
         fonts/IBMPlexMono-Regular.ttf
         fonts/IBMPlexMono-Medium.ttf)
-set_target_properties(AGFonts PROPERTIES POSITION_INDEPENDENT_CODE ON)
+set_target_properties(GillFonts PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
-set(AG_COMMON_SOURCES
-    common/AGLookAndFeel.cpp
+set(GILL_COMMON_SOURCES
+    common/GillLookAndFeel.cpp
     common/EffectProcessor.cpp
     common/EffectView.cpp
     common/PresetBar.cpp
@@ -106,41 +106,43 @@ set(AG_COMMON_SOURCES
     effects/DynamicsViews.cpp
     effects/SpaceViews.cpp)
 
-set(AG_DEFINITIONS
+set(GILL_DEFINITIONS
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0
-    AG_PLUGINS_VERSION="${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}")
+    GILL_PLUGINS_VERSION="${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}")
 
 if(APPLE)
-    set(AG_FORMATS VST3 AU)
+    set(GILL_FORMATS VST3 AU)
 else()
-    set(AG_FORMATS VST3)
+    set(GILL_FORMATS VST3)
 endif()
 
-option(AG_COPY_PLUGINS "Install each plugin into the user's plugin folder after building" ${APPLE})
+option(GILL_COPY_PLUGINS "Install each plugin into the user's plugin folder after building" ${APPLE})
 
 # name, four-letter plugin code, effect index (GILL_* in gill_dsp.h)
-set(AG_EFFECTS
+set(GILL_EFFECTS
     "EQ,AgEq,0" "Compressor,AgCm,1" "Limiter,AgLm,2" "Saturator,AgSt,3"
     "Delay,AgDl,4" "PolyChorus,AgCh,5" "Reverb,AgRv,6" "Convolver,AgCv,7")
 
-foreach(effect IN LISTS AG_EFFECTS)
+foreach(effect IN LISTS GILL_EFFECTS)
     string(REPLACE "," ";" effect "${effect}")
     list(GET effect 0 name)
     list(GET effect 1 code)
     list(GET effect 2 kind)
     string(TOLOWER "${name}" lower)
-    set(target "AG_${name}")
+    set(target "Gill_${name}")
 
+    # The bundle ID and the four-letter codes are what DAWs know the plugins by: they stay as they
+    # were when the plugins were called AG-*, so sessions made with those find these.
     juce_add_plugin(${target}
-        COMPANY_NAME "AG"
+        COMPANY_NAME "Gill"
         BUNDLE_ID "com.ag.${lower}"
         PLUGIN_MANUFACTURER_CODE AgAu
         PLUGIN_CODE ${code}
-        FORMATS ${AG_FORMATS}
-        PRODUCT_NAME "AG-${name}"
-        DESCRIPTION "AG-${name}"
+        FORMATS ${GILL_FORMATS}
+        PRODUCT_NAME "Gill-${name}"
+        DESCRIPTION "Gill-${name}"
         IS_SYNTH FALSE
         NEEDS_MIDI_INPUT FALSE
         NEEDS_MIDI_OUTPUT FALSE
@@ -148,28 +150,28 @@ foreach(effect IN LISTS AG_EFFECTS)
         EDITOR_WANTS_KEYBOARD_FOCUS FALSE
         VST3_CATEGORIES Fx
         AU_MAIN_TYPE kAudioUnitType_Effect
-        COPY_PLUGIN_AFTER_BUILD ${AG_COPY_PLUGINS}
+        COPY_PLUGIN_AFTER_BUILD ${GILL_COPY_PLUGINS}
         NEEDS_WEB_BROWSER FALSE
         NEEDS_CURL FALSE)
 
-    target_sources(${target} PRIVATE ${AG_COMMON_SOURCES} plugin/PluginMain.cpp)
+    target_sources(${target} PRIVATE ${GILL_COMMON_SOURCES} plugin/PluginMain.cpp)
     target_include_directories(${target} PRIVATE common)
-    target_compile_definitions(${target} PUBLIC ${AG_DEFINITIONS} AG_KIND=${kind})
+    target_compile_definitions(${target} PUBLIC ${GILL_DEFINITIONS} GILL_KIND=${kind})
     target_link_libraries(${target}
-        PRIVATE AGFonts gill_dsp juce::juce_audio_utils
+        PRIVATE GillFonts gill_dsp juce::juce_audio_utils
         PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_lto_flags juce::juce_recommended_warning_flags)
 endforeach()
 
 # --- Tools: screenshots of every window, and loading a built plugin in a host ----------------
 
-option(AG_BUILD_TOOLS "Build the snapshot and host-check tool" ON)
+option(GILL_BUILD_TOOLS "Build the snapshot and host-check tool" ON)
 
-if(AG_BUILD_TOOLS)
-    juce_add_console_app(AGTool PRODUCT_NAME "AGTool")
-    target_sources(AGTool PRIVATE ${AG_COMMON_SOURCES} tools/Tool.cpp)
-    target_include_directories(AGTool PRIVATE common)
-    target_compile_definitions(AGTool PRIVATE ${AG_DEFINITIONS} JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=1 JUCE_MODAL_LOOPS_PERMITTED=1)
-    target_link_libraries(AGTool
-        PRIVATE AGFonts gill_dsp juce::juce_audio_utils
+if(GILL_BUILD_TOOLS)
+    juce_add_console_app(GillTool PRODUCT_NAME "GillTool")
+    target_sources(GillTool PRIVATE ${GILL_COMMON_SOURCES} tools/Tool.cpp)
+    target_include_directories(GillTool PRIVATE common)
+    target_compile_definitions(GillTool PRIVATE ${GILL_DEFINITIONS} JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=1 JUCE_MODAL_LOOPS_PERMITTED=1)
+    target_link_libraries(GillTool
+        PRIVATE GillFonts gill_dsp juce::juce_audio_utils
         PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 endif()

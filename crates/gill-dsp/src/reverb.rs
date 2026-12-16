@@ -1,4 +1,4 @@
-//! AG-Reverb: an eight-line feedback delay network.
+//! Gill-Reverb: an eight-line feedback delay network.
 //!
 //! The input passes a predelay and a chain of allpass diffusers, then circulates through eight
 //! delay lines mixed by an orthogonal (Hadamard) matrix, which loses no energy by itself. Each

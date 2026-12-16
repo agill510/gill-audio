@@ -1,6 +1,6 @@
 #include "EffectProcessor.h"
 
-namespace ag
+namespace gill
 {
 // Starting points. A preset only names what it changes; everything else is at its default.
 std::vector<FactoryPreset> factoryPresetsFor (int kind)
@@ -78,4 +78,4 @@ std::vector<FactoryPreset> factoryPresetsFor (int kind)
             return {};
     }
 }
-} // namespace ag
+} // namespace gill

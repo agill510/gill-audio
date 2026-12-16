@@ -184,7 +184,7 @@ impl GillApp {
         ui.add_space(12.0);
         ui.label(
             egui::RichText::new(
-                "The same eight are AG plugins (VST3, AU) for other DAWs: build them with scripts/install-mac.sh --plugins.",
+                "The same eight are Gill plugins (VST3, AU) for other DAWs: build them with scripts/install-mac.sh --plugins.",
             )
             .font(sans(12.5))
             .color(text_faint()),
