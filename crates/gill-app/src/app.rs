@@ -154,8 +154,9 @@ pub struct GillApp {
     playlist: playlist::PlaylistState,
     /// The project changed: send the engine the new song at the end of the frame.
     song_dirty: bool,
-    /// Waveform outlines of the samples on the playlist, by sample.
-    overviews: HashMap<usize, Arc<Vec<f32>>>,
+    /// Waveform outlines of the samples on the playlist, by sample (its address, checked against the
+    /// sample itself: a freed sample's address can be reused by another).
+    overviews: HashMap<usize, (std::sync::Weak<SampleData>, Arc<Vec<f32>>)>,
     /// Effect windows open, by mixer track and slot (the last drawn on top).
     open_effects: Vec<(usize, usize)>,
     /// An effect window to bring to the front.
@@ -175,6 +176,8 @@ pub struct GillApp {
     /// Every sample and impulse response the project has used, by file, for going back in the History.
     sample_cache: HashMap<PathBuf, Arc<SampleData>>,
     ir_cache: HashMap<PathBuf, Arc<PreparedIr>>,
+    /// Edited audio clips' audio, kept so going back in the History needn't make it again.
+    clip_cache: Vec<crate::project_file::ProcessedClip>,
     settings: Settings,
     /// The settings as last saved: when they differ, they're saved again.
     saved_settings: String,
@@ -235,6 +238,7 @@ impl GillApp {
             history: history::History::new("New project", String::new()),
             sample_cache: HashMap::new(),
             ir_cache: HashMap::new(),
+            clip_cache: Vec::new(),
             saved_settings: serde_json::to_string(&settings).unwrap_or_default(),
             browser: browser::BrowserState::default(),
             files: files::Files::new(&Project::new(), 140.0),
@@ -440,23 +444,31 @@ impl GillApp {
 
     /// The outline of a sample's waveform (peaks, 0..1), worked out once per sample.
     fn overview(&mut self, sample: &Arc<SampleData>) -> Arc<Vec<f32>> {
-        let key = Arc::as_ptr(sample) as usize;
+        if let Some(known) = self.overview_of(sample) {
+            return known;
+        }
 
-        self.overviews
-            .entry(key)
-            .or_insert_with(|| {
-                const POINTS: usize = 2048;
-                let frames = sample.frames().max(1);
-                Arc::new(
-                    (0..POINTS)
-                        .map(|k| {
-                            let (start, end) = (k * frames / POINTS, ((k + 1) * frames / POINTS).max(k * frames / POINTS + 1).min(frames));
-                            (start..end).map(|i| sample.left[i].abs().max(sample.right[i].abs())).fold(0.0f32, f32::max).min(1.0)
-                        })
-                        .collect(),
-                )
-            })
-            .clone()
+        // Outlines of samples no longer held anywhere go.
+        self.overviews.retain(|_, (weak, _)| weak.strong_count() > 0);
+
+        const POINTS: usize = 2048;
+        let frames = sample.frames().max(1);
+        let outline: Arc<Vec<f32>> = Arc::new(
+            (0..POINTS)
+                .map(|k| {
+                    let (start, end) = (k * frames / POINTS, ((k + 1) * frames / POINTS).max(k * frames / POINTS + 1).min(frames));
+                    (start..end).map(|i| sample.left[i].abs().max(sample.right[i].abs())).fold(0.0f32, f32::max).min(1.0)
+                })
+                .collect(),
+        );
+        self.overviews.insert(Arc::as_ptr(sample) as usize, (Arc::downgrade(sample), outline.clone()));
+        outline
+    }
+
+    /// The outline already worked out for this very sample, if any.
+    fn overview_of(&self, sample: &Arc<SampleData>) -> Option<Arc<Vec<f32>>> {
+        let (weak, outline) = self.overviews.get(&(Arc::as_ptr(sample) as usize))?;
+        weak.upgrade().is_some_and(|s| Arc::ptr_eq(&s, sample)).then(|| outline.clone())
     }
 }
 

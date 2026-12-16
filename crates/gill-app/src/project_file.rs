@@ -126,7 +126,13 @@ impl EffectFile {
             kind: effect.kind.name().to_owned(),
             bypassed: effect.bypassed,
             params: effect.kind.params().iter().zip(&effect.values).map(|(p, v)| (p.id.to_owned(), *v)).collect(),
-            impulse: effect.custom_ir.as_ref().and_then(|c| c.path.as_ref()).map(|p| SampleRef::new(p, project_dir)),
+            // A file that couldn't be found when the project was opened is still the one it uses.
+            impulse: effect
+                .custom_ir
+                .as_ref()
+                .and_then(|c| c.path.as_ref())
+                .or(effect.missing_ir.as_ref())
+                .map(|p| SampleRef::new(p, project_dir)),
         }
     }
 
@@ -144,8 +150,10 @@ impl EffectFile {
         if let Some(reference) = &self.impulse {
             let path = reference.resolve(project_dir);
 
-            if let Some(ir) = impulse(&path) {
-                ui.custom_ir = Some(CustomIr { name: ir.name.clone(), path: Some(path), ir });
+            match impulse(&path) {
+                Some(ir) => ui.custom_ir = Some(CustomIr { name: ir.name.clone(), path: Some(path), ir }),
+                // Kept, so saving again doesn't forget which file it was.
+                None => ui.missing_ir = Some(reference.path.clone()),
             }
         }
 
@@ -160,6 +168,17 @@ pub struct Loaded {
     pub impulses: HashMap<PathBuf, Arc<PreparedIr>>,
     /// Files that couldn't be found or read.
     pub missing: Vec<PathBuf>,
+    /// Audio clips already made with their settings (going back in the History): so they needn't
+    /// be made again.
+    pub clips: Vec<ProcessedClip>,
+}
+
+/// An audio clip's audio made from its original with its settings.
+#[derive(Clone)]
+pub struct ProcessedClip {
+    pub original: Arc<SampleData>,
+    pub settings: crate::project::ClipSettings,
+    pub sample: Arc<SampleData>,
 }
 
 impl ProjectFile {
@@ -330,7 +349,11 @@ impl ProjectFile {
                             // The clip's settings make its audio again (here: projects are opened off
                             // the UI thread, and going back in the History is rare enough).
                             Some(settings) if *settings != crate::project::ClipSettings::default() => {
-                                let processed = Arc::new(crate::project::process_clip(&original, settings, sample_rate));
+                                let made = loaded.clips.iter().find(|p| Arc::ptr_eq(&p.original, &original) && p.settings == *settings);
+                                let processed = match made {
+                                    Some(made) => made.sample.clone(),
+                                    None => Arc::new(crate::project::process_clip(&original, settings, sample_rate)),
+                                };
                                 (ClipKind::Audio(processed), Some(crate::project::ClipEdit { original, settings: settings.clone() }))
                             }
                             _ => (ClipKind::Audio(original), None),
@@ -466,5 +489,66 @@ mod tests {
         assert_eq!(project.channels[0].sample.name, "Gone (missing)");
         assert_eq!(project.channels[0].sample.path.as_deref(), Some(Path::new("/nowhere/Gone.wav")));
         assert_eq!(project.patterns.len(), 1, "an empty project still has a pattern");
+    }
+
+    /// Going back in the History rebuilds the project from its file form and the samples already
+    /// loaded. An edited clip's audio must be made from its original once, not from the edited
+    /// audio again (which applied every edit twice).
+    #[test]
+    fn going_back_keeps_an_edited_clip_edited_once() {
+        use crate::project::{ClipEdit, ClipSettings, process_clip};
+
+        let mut original = SampleData::from_channels("vox", vec![0.1, 0.2, 0.3, 0.4], vec![0.1, 0.2, 0.3, 0.4]);
+        original.path = Some(PathBuf::from("/music/vox.wav"));
+        let original = Arc::new(original);
+        let settings = ClipSettings { gain_db: 6.0, reverse: true, ..ClipSettings::default() };
+        let processed = Arc::new(process_clip(&original, &settings, 48_000.0));
+        let mut project = Project::new();
+        project.clips.push(ClipUi {
+            track: 0,
+            start: 0,
+            length: 96,
+            offset: 0,
+            kind: ClipKind::Audio(processed.clone()),
+            edit: Some(ClipEdit { original: original.clone(), settings: settings.clone() }),
+        });
+
+        // What the History keeps by file is the original, never the edited audio.
+        let sources = project.source_samples();
+        assert!(sources.len() == 1 && Arc::ptr_eq(&sources[0], &original));
+
+        let json = serde_json::to_string(&ProjectFile::from_project(&project, 140.0, Path::new("/"))).unwrap();
+        let mut loaded = Loaded::default();
+        loaded.samples.insert(original.path.clone().unwrap(), original.clone());
+
+        // Made again from the original: the same audio as before.
+        let file: ProjectFile = serde_json::from_str(&json).unwrap();
+        let back = file.into_project(&loaded, Path::new("/"), 48_000.0);
+        let ClipKind::Audio(again) = &back.clips[0].kind else { panic!("an audio clip") };
+        assert_eq!(again.left, processed.left);
+
+        // With the made audio kept, it's used as it is, not made again.
+        loaded.clips.push(ProcessedClip { original: original.clone(), settings, sample: processed.clone() });
+        let file: ProjectFile = serde_json::from_str(&json).unwrap();
+        let back = file.into_project(&loaded, Path::new("/"), 48_000.0);
+        let ClipKind::Audio(reused) = &back.clips[0].kind else { panic!("an audio clip") };
+        assert!(Arc::ptr_eq(reused, &processed));
+    }
+
+    #[test]
+    fn a_missing_impulse_response_is_still_saved() {
+        let mut convolver = EffectUi::new(Kind::Convolver, 48_000.0);
+        convolver.set(gill_engine::gill_dsp::convolver::p::IMPULSE, gill_engine::gill_dsp::convolver::CUSTOM as f32);
+        let mut file = EffectFile::from_effect(&convolver, Path::new("/"));
+        file.impulse = Some(SampleRef { path: PathBuf::from("/irs/Church.wav"), relative: None });
+
+        // Opened where the file can't be found: the effect still names it...
+        let opened = file.to_effect(48_000.0, Path::new("/"), |_| None).unwrap();
+        assert!(opened.custom_ir.is_none());
+        assert_eq!(opened.missing_ir.as_deref(), Some(Path::new("/irs/Church.wav")));
+
+        // ...and saving again keeps it.
+        let saved = EffectFile::from_effect(&opened, Path::new("/"));
+        assert_eq!(saved.impulse.map(|r| r.path), Some(PathBuf::from("/irs/Church.wav")));
     }
 }
