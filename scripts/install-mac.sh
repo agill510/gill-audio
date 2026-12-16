@@ -63,8 +63,8 @@ if [[ "${1:-}" == "--plugins" ]]; then
     cmake -S plugins -B plugins/build -DCMAKE_BUILD_TYPE=Release
     cmake --build plugins/build --config Release --parallel
 
-    # The same plugins under their old names (AG-EQ...): gone, so DAWs don't list each one twice.
-    for name in EQ Compressor Limiter Saturator Delay PolyChorus Reverb Convolver; do
+    # The same plugins under their old names (AG-EQ..., and AG-Tune): gone, so DAWs don't list each one twice.
+    for name in EQ Compressor Limiter Saturator Delay PolyChorus Reverb Convolver Tune; do
         rm -rf "$HOME/Library/Audio/Plug-Ins/VST3/AG-$name.vst3" "$HOME/Library/Audio/Plug-Ins/Components/AG-$name.component"
     done
     echo "Installed the plugins in ~/Library/Audio/Plug-Ins (VST3 and Components). Rescan them in your DAW."

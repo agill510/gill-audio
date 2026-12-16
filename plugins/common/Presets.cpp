@@ -67,6 +67,19 @@ std::vector<FactoryPreset> factoryPresetsFor (int kind)
                 { "Small Room", { { "predelay", 5 }, { "size", 20 }, { "decay", 0.6f }, { "damping", 60 }, { "mix", 20 } } },
             };
 
+        case GILL_TUNE:
+            // AG-Tune's starting points.
+            return {
+                { "Hard Tune", { { "retune", 1 }, { "vibratoDepth", 0 } } },
+                { "Melodic Trap", { { "retune", 8 }, { "humanize", 10 }, { "vibratoDepth", 0 } } },
+                { "Natural", { { "retune", 40 }, { "humanize", 35 }, { "transition", 120 } } },
+                { "Subtle Polish", { { "retune", 90 }, { "humanize", 50 }, { "amount", 75 }, { "transition", 150 } } },
+                { "Deep Robot", { { "retune", 1 }, { "formant", -4 }, { "vibratoDepth", 0 } } },
+                { "Bright Pop", { { "retune", 15 }, { "humanize", 15 }, { "formant", 1.5f }, { "transition", 60 } } },
+                { "Hard Tune Vibrato", { { "retune", 1 } } },
+                { "Smooth Glide", { { "retune", 10 }, { "transition", 90 } } },
+            };
+
         case GILL_CONVOLVER:
             return {
                 { "Default", {} },

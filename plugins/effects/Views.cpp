@@ -15,6 +15,7 @@ std::unique_ptr<EffectView> createView (EffectProcessor& p)
             case GILL_DELAY: return makeDelayView (p);
             case GILL_CHORUS: return makeChorusView (p);
             case GILL_REVERB: return makeReverbView (p);
+            case GILL_TUNE: return makeTuneView (p);
             default: return makeConvolverView (p);
         }
     }();

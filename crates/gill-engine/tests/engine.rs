@@ -881,3 +881,36 @@ fn the_master_output_can_be_read_for_drawing() {
     assert_eq!(handle.shared.read_scope(count, &mut out), 1300);
     assert_eq!(out.len(), 300, "only what's new");
 }
+
+#[test]
+fn compensation_keeps_tracks_with_lookahead_in_time() {
+    use gill_engine::Compensation;
+
+    // A hit on insert 2, while insert 1 holds a 3000-frame lookahead effect (Gill-Tune's at 48 kHz).
+    let (mut handle, mut engine) = one_hit(2);
+    let mut latency = [0usize; gill_engine::MIXER_TRACKS];
+    latency[1] = 3000;
+    let plan = Compensation::plan(&latency, &gill_engine::Routing::default());
+    assert_eq!(plan.total, 3000);
+    handle.send(Command::SetCompensation(Box::new(plan)));
+    handle.send(Command::SetMetronome(true));
+    handle.send(Command::Play);
+
+    let mut out = vec![0.0f32; 2 * 6144];
+    let events = allocations_during(|| {
+        for block in out.chunks_mut(512) {
+            engine.process(block, 2);
+        }
+    });
+    let first = out.iter().step_by(2).position(|v| v.abs() > 0.1).expect("the hit is heard");
+    assert_eq!(first, 3000, "the hit waits for the slow track, and so does the click");
+    assert_eq!(handle.shared.compensation(), 3000, "the UI is told how late everything is heard");
+    assert_eq!(events, 0, "applying the plan doesn't allocate on the audio thread");
+
+    // Back to none: what comes next is heard at once again.
+    handle.send(Command::SetCompensation(Box::default()));
+    handle.send(Command::Stop);
+    render(&mut engine, 48_000, 256);
+    handle.collect_garbage();
+    assert_eq!(handle.shared.compensation(), 0);
+}

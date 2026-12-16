@@ -308,6 +308,13 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
     ((sums[0] + sums[1]) + (sums[2] + sums[3])) + ((sums[4] + sums[5]) + (sums[6] + sums[7]))
 }
 
+/// The engine's latency at `sample_rate`: 3 periods of the lowest pitch, plus the look-ahead.
+pub fn latency_at(sample_rate: f64) -> usize {
+    let max_period = (sample_rate / LOWEST_HZ).ceil() as i64;
+    let hop = ((sample_rate / 375.0).round() as i64).max(32);
+    (3 * max_period + LOOKAHEAD_HOPS * hop) as usize
+}
+
 impl TuneEngine {
     /// Allocates everything for `sample_rate`.
     pub fn new(sample_rate: f64, settings: Settings) -> Self {

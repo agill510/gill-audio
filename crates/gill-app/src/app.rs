@@ -169,6 +169,8 @@ pub struct GillApp {
     plugin_picker: plugins::PluginPicker,
     clip_window: Option<clip_window::ClipWindow>,
     visualizer: visualizer::Visualizer,
+    /// The latencies and routing the engine's delay compensation was last planned for.
+    compensation_sent: Option<([usize; gill_engine::MIXER_TRACKS], gill_engine::Routing)>,
     history: history::History,
     /// Every sample and impulse response the project has used, by file, for going back in the History.
     sample_cache: HashMap<PathBuf, Arc<SampleData>>,
@@ -229,6 +231,7 @@ impl GillApp {
             plugin_picker: plugins::PluginPicker::default(),
             clip_window: None,
             visualizer: visualizer::Visualizer::default(),
+            compensation_sent: None,
             history: history::History::new("New project", String::new()),
             sample_cache: HashMap::new(),
             ir_cache: HashMap::new(),
@@ -533,6 +536,7 @@ impl eframe::App for GillApp {
         }
 
         self.update_visualizer();
+        self.keep_compensation();
         let load = self.output.handle.shared.take_load();
         self.cpu = load.max(self.cpu * 0.93);
 
@@ -1104,6 +1108,19 @@ impl GillApp {
 }
 
 impl GillApp {
+    /// Plans the engine's delay compensation again whenever an effect that looks ahead (Gill-Tune,
+    /// the limiter...) comes, goes or is bypassed, or the routing changes.
+    fn keep_compensation(&mut self) {
+        let latencies = self.project.latencies(self.sample_rate());
+        let current = self.compensation_sent.as_ref().is_some_and(|(l, r)| *l == latencies && *r == self.project.routing);
+
+        if !current {
+            let plan = gill_engine::Compensation::plan(&latencies, &self.project.routing);
+            self.send(Command::SetCompensation(Box::new(plan)));
+            self.compensation_sent = Some((latencies, self.project.routing.clone()));
+        }
+    }
+
     /// Saves the settings when anything in them changed (window states, skin, folders...).
     fn keep_settings(&mut self) {
         self.settings.windows_open = self.windows.open;

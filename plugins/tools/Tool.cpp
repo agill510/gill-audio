@@ -50,6 +50,29 @@ juce::AudioBuffer<float> drumLoop (double sampleRate, double seconds)
 }
 
 /** The preset each window is shown with. */
+/** A sung-like tone for Gill-Tune: G3, 21 cents flat, with a little vibrato. */
+juce::AudioBuffer<float> voice (double sampleRate, double seconds)
+{
+    juce::AudioBuffer<float> buffer (2, (int) (sampleRate * seconds));
+    double phase = 0.0;
+
+    for (int i = 0; i < buffer.getNumSamples(); ++i)
+    {
+        const double t = i / sampleRate;
+        const double hz = 196.0 * std::pow (2.0, (-0.21 + 0.08 * std::sin (juce::MathConstants<double>::twoPi * 5.5 * t)) / 12.0);
+        phase += juce::MathConstants<double>::twoPi * hz / sampleRate;
+        double v = 0.0;
+
+        for (int h = 1; h <= 8; ++h)
+            v += std::sin (h * phase) / h;
+
+        for (int c = 0; c < 2; ++c)
+            buffer.setSample (c, i, (float) (0.2 * v));
+    }
+
+    return buffer;
+}
+
 int showcasePreset (int kind)
 {
     switch (kind)
@@ -84,7 +107,7 @@ int snapshot (const juce::File& folder, float scale)
         auto* effectEditor = dynamic_cast<EffectEditor*> (editor.get());
 
         // Play the loop through it, keeping the displays up to date as the timer would.
-        auto loop = drumLoop (sampleRate, 2.4);
+        auto loop = kind == GILL_TUNE ? voice (sampleRate, 2.4) : drumLoop (sampleRate, 2.4);
         juce::AudioBuffer<float> buffer (2, block);
         juce::MidiBuffer midi;
 

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use eframe::egui::{self, Align2, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use gill_engine::Command;
 use gill_engine::gill_dsp::convolver::{self, PreparedIr};
-use gill_engine::gill_dsp::{Kind, ParamInfo, Unit, compressor, delay, eq};
+use gill_engine::gill_dsp::{Kind, ParamInfo, Unit, compressor, delay, eq, tune};
 
 use super::{GillApp, Loaded};
 use crate::project::EffectUi;
@@ -75,6 +75,8 @@ impl GillApp {
                 *shown = if self.playing || k == 0 { latest.max(fallen) } else { fallen };
             }
 
+            // Gill-Tune's tuner reads the pitch as it is, unsmoothed.
+            let tuner: [f32; 4] = std::array::from_fn(|k| self.output.handle.shared.effect_meter(track, slot, k));
             let id = egui::Id::unique(("effect-window", track, slot));
             let title = format!("{}  ·  {track_name}", effect.kind.name());
             let mut is_open = true;
@@ -93,7 +95,7 @@ impl GillApp {
                         .corner_radius(CornerRadius::same(10))
                         .inner_margin(egui::Margin::symmetric(22, 16)),
                 )
-                .show(ctx, |ui| effect_contents(ui, effect, tempo, &mut actions));
+                .show(ctx, |ui| effect_contents(ui, effect, tempo, tuner, &mut actions));
 
             if focus == Some((track, slot)) {
                 ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, id));
@@ -199,7 +201,7 @@ impl GillApp {
     }
 }
 
-fn effect_contents(ui: &mut egui::Ui, effect: &EffectUi, tempo: f64, actions: &mut Vec<Action>) {
+fn effect_contents(ui: &mut egui::Ui, effect: &EffectUi, tempo: f64, tuner: [f32; 4], actions: &mut Vec<Action>) {
     header(ui, effect, actions);
     ui.add_space(14.0);
 
@@ -240,7 +242,111 @@ fn effect_contents(ui: &mut egui::Ui, effect: &EffectUi, tempo: f64, actions: &m
             );
             ui.label(egui::RichText::new(text).font(mono(10.5)).color(text_faint()));
         }
+        Kind::Tune => tune_contents(ui, effect, tuner, actions),
         kind => controls(ui, effect, &(0..kind.params().len()).collect::<Vec<_>>(), actions),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Gill-Tune
+
+/// Voice, key and scale; the tuner; then the knobs.
+fn tune_contents(ui: &mut egui::Ui, effect: &EffectUi, tuner: [f32; 4], actions: &mut Vec<Action>) {
+    use tune::p;
+
+    controls(ui, effect, &[p::VOICE, p::KEY, p::SCALE], actions);
+    tuner_gauge(ui, effect, tuner);
+    ui.add_space(12.0);
+    controls(ui, effect, &[p::RETUNE, p::TRANSITION, p::HUMANIZE, p::VIBRATO, p::FORMANT], actions);
+    ui.add_space(6.0);
+    controls(ui, effect, &[p::TRACKING, p::AMOUNT, p::MIX, p::TUNING], actions);
+}
+
+/// The note being tuned to, and how far the voice was from it (the needle) and is after tuning
+/// (the marker on the arc), from -50 to +50 cents.
+fn tuner_gauge(ui: &mut egui::Ui, effect: &EffectUi, tuner: [f32; 4]) {
+    let [input, output, target, voiced] = tuner;
+    let voiced = voiced >= 0.5 && target >= 0.0 && !effect.bypassed;
+    let (frame, _) = ui.allocate_exact_size(vec2(ui.available_width().max(560.0), 250.0), Sense::hover());
+    let painter = ui.painter_at(frame);
+    painter.rect_filled(frame, CornerRadius::same(10), well());
+    painter.rect_stroke(frame, CornerRadius::same(10), Stroke::new(1.0, line()), StrokeKind::Inside);
+
+    // The needles glide a little, as a tuner's does.
+    let ctx = ui.ctx().clone();
+    let id = ui.scope_id().with(("tuner", effect.kind.name()));
+    let sung = if voiced { ((input - target) * 100.0).clamp(-50.0, 50.0) } else { 0.0 };
+    let tuned = if voiced { ((output - target) * 100.0).clamp(-50.0, 50.0) } else { 0.0 };
+    let sung = ctx.animate_value_with_time(id.with("sung"), sung, 0.08);
+    let tuned = ctx.animate_value_with_time(id.with("tuned"), tuned, 0.08);
+    let presence = ctx.animate_value_with_time(id.with("voiced"), if voiced { 1.0 } else { 0.0 }, 0.15);
+
+    // The arc: -50 at the lower left, 0 at the top, +50 at the lower right.
+    let centre = pos2(frame.center().x, frame.top() + 196.0);
+    let radius = 150.0;
+    let angle = |cents: f32| std::f32::consts::PI * (1.5 + 0.38 * cents / 50.0);
+    let at = |cents: f32, r: f32| centre + vec2(angle(cents).cos(), angle(cents).sin()) * r;
+    let arc: Vec<Pos2> = (0..=60).map(|k| at(-50.0 + 100.0 * k as f32 / 60.0, radius)).collect();
+    painter.add(egui::Shape::line(arc, Stroke::new(2.0, line_bright())));
+
+    for k in -10..=10 {
+        let cents = 5.0 * k as f32;
+        let long = k % 5 == 0;
+        painter.line_segment([at(cents, radius + 4.0), at(cents, radius + if long { 14.0 } else { 9.0 })], Stroke::new(1.0, text_faint()));
+    }
+
+    for (cents, label) in [(-50.0, "\u{2212}50"), (0.0, "0"), (50.0, "+50")] {
+        painter.text(at(cents, radius + 26.0), Align2::CENTER_CENTER, label, mono(10.0), text_faint());
+    }
+
+    // In tune: the top of the arc lights up.
+    let in_tune = voiced && tuned.abs() < 5.0;
+    let lit: Vec<Pos2> = (0..=10).map(|k| at(-5.0 + k as f32, radius)).collect();
+    painter.add(egui::Shape::line(lit, Stroke::new(4.0, accent().gamma_multiply(if in_tune { 1.0 } else { 0.25 }))));
+
+    // The sung pitch: a needle from the centre; the tuned pitch: a dot on the arc.
+    let fade = |c: egui::Color32| c.gamma_multiply(0.15 + 0.85 * presence);
+    painter.line_segment([at(sung, radius - 44.0), at(sung, radius - 8.0)], Stroke::new(2.0, fade(text_dim())));
+    painter.circle_filled(at(tuned, radius), 7.0, fade(accent_bright()));
+    painter.circle_stroke(at(sung, radius - 8.0), 5.0, Stroke::new(1.5, fade(text())));
+
+    // The note, big, with its octave.
+    let note = if voiced { tune::note_name(target.round() as i32) } else { "\u{2014}".into() };
+    let split = note.find(|c: char| c.is_ascii_digit() || c == '-').unwrap_or(note.len());
+    let (name, octave) = note.split_at(split);
+    let big = painter.layout_no_wrap(name.to_owned(), sans(64.0), if voiced { text() } else { text_faint() });
+    let small = painter.layout_no_wrap(octave.to_owned(), sans(26.0), text_dim());
+    let width = big.size().x + small.size().x;
+    let top_left = pos2(centre.x - width / 2.0, centre.y - 118.0);
+    painter.galley(top_left, big.clone(), text());
+    painter.galley(top_left + vec2(big.size().x + 2.0, big.size().y - small.size().y - 10.0), small, text());
+
+    let status = if !voiced {
+        "LISTENING".to_owned()
+    } else if in_tune {
+        "IN TUNE".to_owned()
+    } else {
+        format!("{} {:.0}\u{00a2}", if tuned > 0.0 { "SHARP" } else { "FLAT" }, tuned.abs())
+    };
+    painter.text(
+        pos2(centre.x, centre.y - 22.0),
+        Align2::CENTER_CENTER,
+        status,
+        mono_bold(10.5),
+        if in_tune { accent() } else { text_faint() },
+    );
+
+    // What was sung and what comes out, in cents from the note.
+    let cents = |v: f32| {
+        if voiced { format!("{}{:.0}\u{00a2}", if v > 0.5 { "+" } else { "" }, v).replace('-', "\u{2212}") } else { "\u{2014}".into() }
+    };
+    painter.text(frame.left_bottom() + vec2(18.0, -44.0), Align2::LEFT_CENTER, theme::caption("Sung"), mono(10.0), text_faint());
+    painter.text(frame.left_bottom() + vec2(18.0, -22.0), Align2::LEFT_CENTER, cents(sung), sans(20.0), text());
+    painter.text(frame.right_bottom() + vec2(-18.0, -44.0), Align2::RIGHT_CENTER, theme::caption("Output"), mono(10.0), text_faint());
+    painter.text(frame.right_bottom() + vec2(-18.0, -22.0), Align2::RIGHT_CENTER, cents(tuned), sans(20.0), accent_bright());
+
+    if voiced {
+        ctx.request_repaint();
     }
 }
 

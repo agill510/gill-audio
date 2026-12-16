@@ -27,7 +27,7 @@ const FACTOR: usize = 4;
 /// back down delays the sound by a whole number of samples (here 48), so the dry signal can be
 /// delayed to match exactly.
 const TAPS: usize = 193;
-const LATENCY: usize = (TAPS - 1) / FACTOR;
+pub const LATENCY: usize = (TAPS - 1) / FACTOR;
 /// High-rate history: the filter's length plus the rest of the newest group of four.
 const HIGH_LENGTH: usize = TAPS + FACTOR - 1;
 /// Where the tilt's two shelves meet.

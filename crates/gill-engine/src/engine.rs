@@ -11,6 +11,7 @@ use std::time::Instant;
 
 use gill_dsp::Effect;
 
+use crate::compensation::Compensation;
 use crate::fader::Fader;
 use crate::mixer::{EFFECT_SLOTS, EffectBox, MASTER, METERS_PER_EFFECT, MIXER_TRACKS, MixerTrack, Routing};
 use crate::sample::SampleData;
@@ -62,6 +63,7 @@ pub enum Garbage {
     Song(Arc<Song>),
     Effect(Box<dyn Effect>),
     Routing(Arc<Routing>),
+    Compensation(Box<Compensation>),
 }
 
 #[derive(Debug)]
@@ -168,6 +170,8 @@ pub enum Command {
     },
     /// Where every mixer track plays to.
     SetRouting(Arc<Routing>),
+    /// The delays that keep tracks with lookahead effects in time (see [`Compensation`]).
+    SetCompensation(Box<Compensation>),
     /// Swaps two slots of a mixer track (to reorder its effects).
     SwapEffects {
         track: usize,
@@ -197,6 +201,8 @@ pub struct Shared {
     track_peak: Vec<[AtomicU32; 2]>,
     /// Each effect's latest readouts (f32 bits), by track, slot and meter.
     effect_meter: Vec<AtomicU32>,
+    /// How late everything is heard for delay compensation, in frames.
+    compensation: AtomicUsize,
 }
 
 impl Shared {
@@ -253,6 +259,11 @@ impl Shared {
 
         let index = (track * EFFECT_SLOTS + slot) * METERS_PER_EFFECT + meter;
         self.effect_meter.get(index).map_or(0.0, |m| f32::from_bits(m.load(Ordering::Relaxed)))
+    }
+
+    /// How late everything is heard, in frames, to keep tracks with lookahead effects in time.
+    pub fn compensation(&self) -> usize {
+        self.compensation.load(Ordering::Relaxed)
     }
 
     pub fn take_channel_peak(&self, channel: usize) -> f32 {
@@ -371,7 +382,10 @@ pub struct Engine {
 
     click_accent: Vec<f32>,
     click_normal: Vec<f32>,
-    click: Option<(bool, usize)>,
+    /// The tick playing: accent or not, and how far into it (negative: still waiting for the
+    /// delay compensation).
+    click: Option<(bool, i64)>,
+    compensation: Box<Compensation>,
 }
 
 /// Creates the two halves of an engine running at `sample_rate`.
@@ -390,6 +404,7 @@ pub fn new(sample_rate: u32) -> (EngineHandle, Engine) {
         channel_peak: (0..MAX_CHANNELS).map(|_| AtomicU32::new(0)).collect(),
         track_peak: (0..MIXER_TRACKS).map(|_| [AtomicU32::new(0), AtomicU32::new(0)]).collect(),
         effect_meter: (0..MIXER_TRACKS * EFFECT_SLOTS * METERS_PER_EFFECT).map(|_| AtomicU32::new(0)).collect(),
+        compensation: AtomicUsize::new(0),
     });
 
     let rate = sample_rate as f64;
@@ -420,6 +435,7 @@ pub fn new(sample_rate: u32) -> (EngineHandle, Engine) {
         click_accent: make_click(rate, 1760.0, 0.5),
         click_normal: make_click(rate, 1320.0, 0.32),
         click: None,
+        compensation: Box::new(Compensation::default()),
     };
 
     (EngineHandle { commands: command_tx, garbage: garbage_rx, shared }, engine)
@@ -681,6 +697,11 @@ impl Engine {
                         t.effects_on = on;
                     }
                 }
+                Command::SetCompensation(compensation) => {
+                    self.shared.compensation.store(compensation.total, Ordering::Relaxed);
+                    let old = std::mem::replace(&mut self.compensation, compensation);
+                    retire_any(&mut self.garbage, Garbage::Compensation(old));
+                }
                 Command::SetRouting(routing) => {
                     let old = std::mem::replace(&mut self.routing, routing);
                     retire_any(&mut self.garbage, Garbage::Routing(old));
@@ -837,7 +858,7 @@ impl Engine {
 
     fn trigger_step(&mut self) {
         if self.metronome && self.step.is_multiple_of(STEPS_PER_BEAT as u64) {
-            self.click = Some((self.step.is_multiple_of(STEPS_PER_BAR as u64), 0));
+            self.click = Some((self.step.is_multiple_of(STEPS_PER_BAR as u64), -(self.compensation.total as i64)));
         }
 
         // A clone of the Arc (no allocation), so the song can be read while voices start.
@@ -988,6 +1009,7 @@ impl Engine {
             ramp_frames,
             sample_rate,
             preview_paused,
+            compensation,
             ..
         } = self;
 
@@ -1103,19 +1125,39 @@ impl Engine {
             }
         }
 
+        // Delay compensation: each track's own sources wait to line up with what other tracks
+        // play into it (only where something lookahead runs: see Compensation).
+        for (track, delay) in mixer.iter_mut().zip(compensation.input.iter_mut()) {
+            if let Some(delay) = delay
+                && (track.has_input || delay.busy())
+            {
+                let (l, r) = track.input(frames);
+                delay.process(l, r);
+            }
+        }
+
         // The inserts, each through its effects and fader into the tracks it plays to, in an
         // order where every track has all its input before it runs.
         for &index in routing.order() {
             let playing =
                 mixer[index].process(frames, *sample_rate, *ramp_frames, |slot, effect| publish_meters(shared, index, slot, effect));
+            let delay = &mut compensation.output[index];
 
-            if !playing {
+            if playing {
+                let [l, r] = &mixer[index].buffer;
+                store_peaks(&shared.track_peak[index], &l[..frames], &r[..frames]);
+            } else if delay.as_ref().is_some_and(|d| d.busy()) {
+                // Silent now, but what went into its delay still has to come out.
+                let [l, r] = &mut mixer[index].buffer;
+                l[..frames].fill(0.0);
+                r[..frames].fill(0.0);
+            } else {
                 continue;
             }
 
-            {
-                let [l, r] = &mixer[index].buffer;
-                store_peaks(&shared.track_peak[index], &l[..frames], &r[..frames]);
+            if let Some(delay) = delay {
+                let [l, r] = &mut mixer[index].buffer;
+                delay.process(&mut l[..frames], &mut r[..frames]);
             }
 
             for &destination in routing.sends(index) {
@@ -1152,16 +1194,21 @@ impl Engine {
 
         store_peaks(&shared.track_peak[MASTER], &left[..frames], &right[..frames]);
 
+        // The tick waits as long as the compensation holds everything else back.
         if let Some((accent, position)) = self.click {
             let click = if accent { &self.click_accent } else { &self.click_normal };
-            let count = frames.min(click.len() - position);
 
-            for i in 0..count {
-                left[i] += click[position + i];
-                right[i] += click[position + i];
+            for i in 0..frames {
+                let at = position + i as i64;
+
+                if at >= 0 && (at as usize) < click.len() {
+                    left[i] += click[at as usize];
+                    right[i] += click[at as usize];
+                }
             }
 
-            self.click = (position + count < click.len()).then_some((accent, position + count));
+            let next = position + frames as i64;
+            self.click = (next < click.len() as i64).then_some((accent, next));
         }
 
         // For the master waveform.

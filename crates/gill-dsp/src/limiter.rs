@@ -27,7 +27,7 @@ pub mod meter {
     pub const OUTPUT: usize = 2;
 }
 
-const LOOKAHEAD_MS: f64 = 1.5;
+pub const LOOKAHEAD_MS: f64 = 1.5;
 
 /// The smallest of the last `window` values, in constant time per sample (a monotonic queue).
 struct SlidingMinimum {

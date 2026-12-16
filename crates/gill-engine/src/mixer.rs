@@ -14,7 +14,7 @@ pub const MASTER: usize = 0;
 /// Effects on one mixer track.
 pub const EFFECT_SLOTS: usize = 8;
 /// Readouts kept per effect (see [`Effect::meter`]).
-pub const METERS_PER_EFFECT: usize = 3;
+pub const METERS_PER_EFFECT: usize = 4;
 /// How long a track keeps running its effects after its input stops and its output goes quiet: long
 /// enough that a delay's next repeat (up to 4 s away) isn't lost.
 const TAIL_SECONDS: f64 = 5.0;

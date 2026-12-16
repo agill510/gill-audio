@@ -10,7 +10,9 @@ use gill_engine::gill_dsp::convolver::{Convolver, IrSender, PreparedIr};
 use gill_engine::gill_dsp::eq::Eq as EqEffect;
 use gill_engine::gill_dsp::{Effect, Kind};
 use gill_engine::song::{DEFAULT_TRACKS, MAX_TRACKS, TICKS_PER_STEP};
-use gill_engine::{Clip, ClipSource, Command, EFFECT_SLOTS, EffectBox, MASTER, MIXER_TRACKS, Pattern, Routing, SampleData, Song};
+use gill_engine::{
+    Clip, ClipSource, Command, Compensation, EFFECT_SLOTS, EffectBox, MASTER, MIXER_TRACKS, Pattern, Routing, SampleData, Song,
+};
 
 pub const DEFAULT_GAIN: f32 = 0.8;
 
@@ -340,6 +342,21 @@ impl Project {
         project
     }
 
+    /// Frames each mixer track's effects hold its sound back (lookahead), as they're set now.
+    pub fn latencies(&self, sample_rate: f64) -> [usize; MIXER_TRACKS] {
+        std::array::from_fn(|t| {
+            self.mixer
+                .get(t)
+                .filter(|track| track.effects_on)
+                .map_or(0, |track| track.effects.iter().flatten().filter(|e| !e.bypassed).map(|e| e.kind.latency(sample_rate)).sum())
+        })
+    }
+
+    /// The delays that keep every track in time with the ones whose effects look ahead.
+    pub fn compensation(&self, sample_rate: f64) -> Compensation {
+        Compensation::plan(&self.latencies(sample_rate), &self.routing)
+    }
+
     pub fn add_track(&mut self) -> bool {
         if self.tracks.len() >= MAX_TRACKS {
             return false;
@@ -509,6 +526,7 @@ pub fn project_commands(project: &mut Project, sample_rate: f64, keep_senders: b
     }
 
     commands.push(Command::SetRouting(Arc::new(project.routing.clone())));
+    commands.push(Command::SetCompensation(Box::new(project.compensation(sample_rate))));
     commands.push(Command::SetSong(Arc::new(project.song())));
     commands
 }

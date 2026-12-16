@@ -22,7 +22,7 @@ pub static PARAMS: [ParamInfo; 12] = [
     ParamInfo::choice("scale", "Scale", &SCALE_NAMES, 0),
     ParamInfo::choice("voice", "Voice", VOICES, 1),
     ParamInfo::new("retune", "Retune Speed", 1.0, 400.0, 20.0, Unit::Ms).log(),
-    ParamInfo::new("transition", "Note Transition", 0.0, 500.0, 0.0, Unit::Ms),
+    ParamInfo::new("transition", "Transition", 0.0, 500.0, 0.0, Unit::Ms),
     ParamInfo::new("humanize", "Humanize", 0.0, 100.0, 0.0, Unit::Percent),
     ParamInfo::new("vibratoDepth", "Vibrato", 0.0, 200.0, 100.0, Unit::Percent),
     ParamInfo::new("formant", "Formant", -5.0, 5.0, 0.0, Unit::Semitones),

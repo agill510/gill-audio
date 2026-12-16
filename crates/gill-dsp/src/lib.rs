@@ -114,6 +114,18 @@ impl Kind {
         }
     }
 
+    /// Frames the effect's output runs behind its input at `sample_rate` (what its
+    /// [`Effect::latency`] reports once prepared), without making one.
+    pub fn latency(self, sample_rate: f64) -> usize {
+        match self {
+            Kind::Limiter => ((limiter::LOOKAHEAD_MS * 0.001 * sample_rate).round() as usize).max(1),
+            Kind::Saturator => saturator::LATENCY,
+            Kind::Convolver => convolver::PARTITION,
+            Kind::Tune => tune::engine::latency_at(sample_rate),
+            _ => 0,
+        }
+    }
+
     /// The name without the "Gill-" prefix, for tight spaces.
     pub fn short_name(self) -> &'static str {
         self.name().split_once('-').map_or(self.name(), |(_, short)| short)
@@ -218,5 +230,18 @@ mod tests {
         assert_eq!(Kind::Limiter.name(), "Gill-Limiter");
         assert_eq!(Kind::Limiter.short_name(), "Limiter");
         assert_eq!(Kind::from_name("Limiter"), None);
+    }
+
+    #[test]
+    fn latency_is_known_without_making_the_effect() {
+        for rate in [44_100.0, 48_000.0, 96_000.0] {
+            for kind in Kind::ALL {
+                let mut effect = kind.create();
+                effect.prepare(rate, 512);
+                assert_eq!(kind.latency(rate), effect.latency(), "{} at {rate}", kind.name());
+            }
+        }
+
+        assert_eq!(Kind::Tune.latency(48_000.0), 2985, "about 62 ms");
     }
 }

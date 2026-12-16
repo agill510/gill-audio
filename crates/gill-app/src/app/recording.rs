@@ -154,7 +154,9 @@ impl GillApp {
         self.playing = false;
         self.send(Command::Stop);
         let heard_at = self.output.play_heard_at.load(std::sync::atomic::Ordering::Relaxed);
-        let take = recorder.finish(heard_at);
+        // With delay compensation the song is heard that much later, and sung along to as heard.
+        let compensation = self.output.handle.shared.compensation() as u64 * 1_000_000_000 / self.sample_rate().max(1.0) as u64;
+        let take = recorder.finish(if heard_at == 0 { 0 } else { heard_at + compensation });
 
         if take.left.len() < take.sample_rate as usize / 10 {
             self.say("Nothing recorded.".into());

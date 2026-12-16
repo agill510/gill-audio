@@ -178,7 +178,7 @@ void EffectProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
         }
     }
 
-    for (int m = 0; m < 3; ++m)
+    for (int m = 0; m < (int) meters.size(); ++m)
         meters[(size_t) m].store (gill_fx_meter (fx.get(), m), std::memory_order_relaxed);
 }
 
@@ -259,7 +259,18 @@ void EffectProcessor::getStateInformation (juce::MemoryBlock& destination)
 
 void EffectProcessor::setStateInformation (const void* data, int size)
 {
-    if (auto xml = getXmlFromBinary (data, size); xml != nullptr && xml->hasTagName (apvts.state.getType()))
+    auto xml = getXmlFromBinary (data, size);
+
+    // Gill-Tune also takes the settings AG-Tune saved (same parameter ids, under its own tag).
+    if (xml != nullptr && kind == GILL_TUNE && xml->hasTagName ("AGTune"))
+    {
+        juce::ValueTree state (apvts.state.getType());
+        state.copyPropertiesAndChildrenFrom (juce::ValueTree::fromXml (*xml), nullptr);
+        apvts.replaceState (state);
+        return;
+    }
+
+    if (xml != nullptr && xml->hasTagName (apvts.state.getType()))
     {
         apvts.replaceState (juce::ValueTree::fromXml (*xml));
         const juce::File file (apvts.state.getProperty (impulseFileProperty).toString());

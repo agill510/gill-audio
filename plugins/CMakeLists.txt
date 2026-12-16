@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 # The Gill effect plugins: Gill-EQ, Gill-Compressor, Gill-Limiter, Gill-Saturator, Gill-Delay,
-# Gill-PolyChorus, Gill-Reverb and Gill-Convolver. Each is the same C++ shell around one of the Rust effects in
+# Gill-PolyChorus, Gill-Reverb, Gill-Convolver and Gill-Tune. Each is the same C++ shell around one of the Rust effects in
 # crates/gill-dsp, so the plugins sound exactly like Gill Audio's built-in effects.
 
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version")
@@ -104,7 +104,8 @@ set(GILL_COMMON_SOURCES
     common/Presets.cpp
     effects/Views.cpp
     effects/DynamicsViews.cpp
-    effects/SpaceViews.cpp)
+    effects/SpaceViews.cpp
+    effects/TuneView.cpp)
 
 set(GILL_DEFINITIONS
     JUCE_WEB_BROWSER=0
@@ -123,7 +124,7 @@ option(GILL_COPY_PLUGINS "Install each plugin into the user's plugin folder afte
 # name, four-letter plugin code, effect index (GILL_* in gill_dsp.h)
 set(GILL_EFFECTS
     "EQ,AgEq,0" "Compressor,AgCm,1" "Limiter,AgLm,2" "Saturator,AgSt,3"
-    "Delay,AgDl,4" "PolyChorus,AgCh,5" "Reverb,AgRv,6" "Convolver,AgCv,7")
+    "Delay,AgDl,4" "PolyChorus,AgCh,5" "Reverb,AgRv,6" "Convolver,AgCv,7" "Tune,Agtn,8")
 
 foreach(effect IN LISTS GILL_EFFECTS)
     string(REPLACE "," ";" effect "${effect}")
@@ -132,12 +133,18 @@ foreach(effect IN LISTS GILL_EFFECTS)
     list(GET effect 2 kind)
     string(TOLOWER "${name}" lower)
     set(target "Gill_${name}")
+    set(bundle "com.ag.${lower}")
+
+    # Gill-Tune was AG-Tune, a plugin of its own: it keeps that one's bundle ID (and code).
+    if(name STREQUAL "Tune")
+        set(bundle "com.ag.agtune")
+    endif()
 
     # The bundle ID and the four-letter codes are what DAWs know the plugins by: they stay as they
     # were when the plugins were called AG-*, so sessions made with those find these.
     juce_add_plugin(${target}
         COMPANY_NAME "Gill"
-        BUNDLE_ID "com.ag.${lower}"
+        BUNDLE_ID "${bundle}"
         PLUGIN_MANUFACTURER_CODE AgAu
         PLUGIN_CODE ${code}
         FORMATS ${GILL_FORMATS}

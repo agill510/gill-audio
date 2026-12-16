@@ -1,6 +1,6 @@
 #pragma once
 
-// The eight effect windows. Each is an EffectView laid out at its own fixed size.
+// The nine effect windows. Each is an EffectView laid out at its own fixed size.
 
 #include "EffectView.h"
 
@@ -14,6 +14,7 @@ std::unique_ptr<EffectView> makeDelayView (EffectProcessor&);
 std::unique_ptr<EffectView> makeChorusView (EffectProcessor&);
 std::unique_ptr<EffectView> makeReverbView (EffectProcessor&);
 std::unique_ptr<EffectView> makeConvolverView (EffectProcessor&);
+std::unique_ptr<EffectView> makeTuneView (EffectProcessor&);
 
 /** Tells when what a display shows has changed, so it repaints only then. */
 struct ChangeWatch

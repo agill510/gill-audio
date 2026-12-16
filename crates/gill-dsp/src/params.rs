@@ -104,6 +104,14 @@ impl ParamInfo {
     /// The value as people read it: "1.2 kHz", "-6.0 dB", "250 ms", "4.0:1", "Ping-pong".
     pub fn format(&self, value: f32) -> String {
         let v = value;
+
+        // Gill-Tune's ends of the range have names.
+        match self.id {
+            "retune" if v <= crate::tune::HARD_TUNE_MS => return "Hard".into(),
+            "transition" if v < 0.5 => return "Auto".into(),
+            _ => {}
+        }
+
         match self.unit {
             Unit::None => format!("{v:.2}"),
             Unit::Hz if v >= 1000.0 => format!("{} kHz", trim(v / 1000.0, if v >= 10_000.0 { 1 } else { 2 })),

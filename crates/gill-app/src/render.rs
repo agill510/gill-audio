@@ -124,6 +124,8 @@ pub fn render(job: &mut Job, progress: &Progress) -> Result<(Vec<f32>, Vec<f32>)
     let mut started = false;
     let mut tail = 0u64;
     let mut silent = 0u64;
+    // With delay compensation the whole mix comes out this late: those first frames are dropped.
+    let mut skip = None;
 
     loop {
         if progress.cancel.load(Ordering::Relaxed) {
@@ -132,6 +134,7 @@ pub fn render(job: &mut Job, progress: &Progress) -> Result<(Vec<f32>, Vec<f32>)
 
         engine.process(&mut buffer, 2);
         handle.collect_garbage();
+        let skip = *skip.get_or_insert_with(|| handle.shared.compensation() as u64);
         let playing = handle.shared.is_playing();
         started |= playing;
 
@@ -152,16 +155,20 @@ pub fn render(job: &mut Job, progress: &Progress) -> Result<(Vec<f32>, Vec<f32>)
         }
 
         // A guard: a song can't run on forever.
-        if left.len() as u64 > job.length_frames * 2 + tail_max + rate as u64 * 10 {
+        if left.len() as u64 > job.length_frames * 2 + tail_max + rate as u64 * 10 + skip {
             break;
         }
 
         progress.done.store(left.len() as u64, Ordering::Relaxed);
 
-        if job.exact_frames.is_some_and(|n| left.len() as u64 >= n) {
+        if job.exact_frames.is_some_and(|n| left.len() as u64 >= n + skip) {
             break;
         }
     }
+
+    let skip = (skip.unwrap_or(0) as usize).min(left.len());
+    left.drain(..skip);
+    right.drain(..skip);
 
     if let Some(n) = job.exact_frames {
         left.resize(n as usize, 0.0);
@@ -326,6 +333,19 @@ mod tests {
             format,
             path,
         }
+    }
+
+    #[test]
+    fn delay_compensation_doesnt_move_the_song_in_the_file() {
+        let mut job = job(Format::Wav32Float, PathBuf::new());
+        let mut latency = [0usize; gill_engine::MIXER_TRACKS];
+        latency[1] = 3000;
+        let plan = gill_engine::Compensation::plan(&latency, &gill_engine::Routing::default());
+        job.commands.push(Command::SetCompensation(Box::new(plan)));
+        let (left, _) = render(&mut job, &Progress::default()).unwrap();
+        assert!((left[0] - 0.5).abs() < 1e-6, "the hit is still on the first frame");
+        let seconds = left.len() as f64 / 48_000.0;
+        assert!((3.0..3.5).contains(&seconds), "{seconds} s");
     }
 
     #[test]

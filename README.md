@@ -6,8 +6,8 @@ third-party plugins: you bring your own samples. Written in Rust.
 **Status: early.** Working now: the channel rack (a step sequencer playing your samples), the
 playlist (patterns and audio clips arranged into a song), the mixer (a master and 32 inserts with
 eight effect slots each, and buses), a sample browser, recording from your microphone, saving and
-opening projects, and exporting to WAV or MP3. Six skins. Next: the piano roll, and Gill-Tune built in
-as a vocal tuner.
+opening projects, and exporting to WAV or MP3. Nine effects, Gill-Tune pitch correction among them.
+Six skins. Next: the piano roll.
 
 ## Effects
 
@@ -24,13 +24,14 @@ versions (VST3 and AU, for FL Studio, Ableton, Logic and Reason).
 | **Gill-PolyChorus** | Two to eight voices, each with its own sweep, spread across the stereo field. |
 | **Gill-Reverb** | Eight-line feedback delay network: predelay, size, decay time, damping, diffusion, width, modulation. |
 | **Gill-Convolver** | Reverb from impulse responses: Room, Hall and Plate built in, or load your own. |
+| **Gill-Tune** | Pitch correction, from natural to hard-tuned: key and scale, voice type, retune speed, note transition, humanize, how much vibrato comes through, formant, tracking, amount, mix, A4 tuning. A tuner shows the note, how far the voice was from it and where it comes out. Keeps the formants and the singer's vibrato. Runs about 60 ms behind (Gill Audio and DAWs make up for it). Its engine is [SnapTune](https://github.com/NicoFerni/snaptune)'s, by Nico Fernandez, ported to Rust. |
 
 Every effect: settings glide so moving a knob never clicks, the result doesn't depend on the
 host's buffer size, and processing never allocates memory (tested under random automation).
 
 ### The plugin versions
 
-`plugins/` builds all eight as VST3 and AU plugins (C++ and JUCE around the same Rust effects,
+`plugins/` builds all nine as VST3 and AU plugins (C++ and JUCE around the same Rust effects,
 through `crates/gill-dsp-ffi`), in Gill-Tune's style: presets you can save and rename, knobs with
 the effect's own value text, and a display for each (the EQ's curve with draggable bands, the
 compressor's curve and meters, the delay's repeats, the reverb's decay...).
@@ -138,8 +139,9 @@ scripts/             building the macOS app (its icon: crates/gill-app/assets/ic
 - **Sample-accurate.** Every step lands on its exact frame, at any tempo and any buffer size (tested).
 - **Light when idle.** The window redraws at full rate only while something moves; otherwise once a second.
   A mixer track does no work while nothing plays through it (once its effects' tails have died away).
-- **Not yet:** delay compensation. The limiter (1.5 ms), saturator (1 ms) and convolver (5 ms) run
-  slightly behind; on one track that doesn't matter, across parallel tracks it can shift timing a touch.
+- **Delay compensation.** Effects that look ahead (Gill-Tune ~62 ms, the convolver 5 ms, the limiter
+  1.5 ms, the saturator 1 ms) make their track late, so the other tracks (and the metronome) are held
+  back to match and the whole mix stays in time; recording and export allow for it.
 - Samples are decoded with [Symphonia](https://github.com/pdeljanov/Symphonia) and converted to the
   output's sample rate with [Rubato](https://github.com/HEnquist/rubato) when they load.
 
@@ -151,5 +153,6 @@ cargo test --workspace
 
 ## License
 
-GNU AGPL v3 (see LICENSE). The app's fonts, Manrope and JetBrains Mono, are under the SIL Open Font
+GNU AGPL v3 (see LICENSE). Gill-Tune's engine (`crates/gill-dsp/src/tune`) is a port of
+[SnapTune](https://github.com/NicoFerni/snaptune) by Nico Fernandez, also under the AGPL v3. The app's fonts, Manrope and JetBrains Mono, are under the SIL Open Font
 License 1.1 (`crates/gill-app/assets/fonts`); so are the plugins' IBM Plex fonts (`plugins/fonts`).
