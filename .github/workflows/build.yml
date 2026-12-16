@@ -67,7 +67,7 @@ jobs:
       - name: Apple AU validation
         run: |
           killall -9 AudioComponentRegistrar 2>/dev/null || true
-          for code in AgEq AgCm AgLm AgSt AgDl AgCh AgRv AgCv; do
+          for code in AgEq AgCm AgLm AgSt AgDl AgCh AgRv AgCv Agtn; do
             auval -v aufx $code AgAu | tail -n 3
           done
 

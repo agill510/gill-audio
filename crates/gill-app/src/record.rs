@@ -3,10 +3,10 @@
 //! through a lock-free ring; the UI collects it. When recording stops, the take is lined up with
 //! the song using both streams' clocks, so it sits where you played it.
 
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample, Stream, StreamConfig};
@@ -143,8 +143,9 @@ impl Recorder {
         stream.play().map_err(|e| format!("can't start the input: {e}"))?;
         let captured = Arc::new(Mutex::new(Captured::default()));
         let stop = Arc::new(AtomicBool::new(false));
-        let collector = Collector { ring, channels, captured: captured.clone(), max_frames: MAX_TAKE_SECONDS * config.sample_rate as usize }
-            .spawn(stop.clone());
+        let collector =
+            Collector { ring, channels, captured: captured.clone(), max_frames: MAX_TAKE_SECONDS * config.sample_rate as usize }
+                .spawn(stop.clone());
 
         Ok(Self {
             stream: Some(stream),

@@ -215,7 +215,17 @@ impl EffectUi {
             eq
         });
         let values = kind.params().iter().map(|p| p.default).collect();
-        Self { kind, values, bypassed: false, ir_sender: None, custom_ir: None, missing_ir: None, curve, band: 2, meters: [0.0, -120.0, -120.0] }
+        Self {
+            kind,
+            values,
+            bypassed: false,
+            ir_sender: None,
+            custom_ir: None,
+            missing_ir: None,
+            curve,
+            band: 2,
+            meters: [0.0, -120.0, -120.0],
+        }
     }
 
     /// A new effect at its default settings, and its running copy for the audio thread.

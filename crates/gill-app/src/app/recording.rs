@@ -14,7 +14,6 @@ use super::{Destination, GillApp, Loaded};
 use crate::record::{Recorder, write_take};
 use crate::theme::*;
 
-
 pub(super) struct Recording {
     recorder: Recorder,
     pub track: usize,

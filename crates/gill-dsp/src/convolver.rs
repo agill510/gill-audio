@@ -55,6 +55,9 @@ impl PreparedIr {
     /// be at the effect's sample rate. Normalised to unit energy, so every space plays at a similar
     /// level. Allocates: call it off the audio thread.
     pub fn new(name: impl Into<String>, left: &[f32], right: &[f32], sample_rate: f64) -> Self {
+        // No audio at all is a moment of silence (rather than a crash in a host).
+        let silence = [0.0f32];
+        let (left, right) = if left.is_empty() || right.is_empty() { (&silence[..], &silence[..]) } else { (left, right) };
         let max = (MAX_SECONDS * sample_rate) as usize;
         let frames = left.len().min(right.len()).min(max).max(1);
         let energy = left[..frames].iter().chain(&right[..frames]).map(|v| (*v as f64).powi(2)).sum::<f64>() / 2.0;
@@ -675,5 +678,13 @@ mod tests {
             },
             &input,
         );
+    }
+
+    #[test]
+    fn an_empty_impulse_response_is_silence_not_a_crash() {
+        let ir = PreparedIr::new("empty", &[], &[], 48_000.0);
+        assert_eq!(ir.frames, 1);
+        let ir = PreparedIr::new("one side", &[0.5; 10], &[], 48_000.0);
+        assert_eq!(ir.partitions(), 1);
     }
 }

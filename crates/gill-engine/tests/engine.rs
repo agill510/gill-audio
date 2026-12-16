@@ -914,3 +914,33 @@ fn compensation_keeps_tracks_with_lookahead_in_time() {
     handle.collect_garbage();
     assert_eq!(handle.shared.compensation(), 0);
 }
+
+/// More voices than the engine plays at once: the oldest gives way by fading out quickly, not by
+/// being cut off mid-wave (which clicks).
+#[test]
+fn a_stolen_voice_fades_instead_of_clicking() {
+    let (mut handle, mut engine) = setup(120.0);
+    // Silent for 500 frames, then a steady level: voices only sound once they're 500 frames in.
+    let mut level = vec![0.0f32; 48_000];
+    level[500..].fill(1.0);
+    handle.send(Command::SetSample { channel: 0, sample: Some(Arc::new(SampleData::from_channels("step", level.clone(), level))) });
+    handle.send(Command::Preview { channel: 0 });
+    render(&mut engine, 1000, 256);
+
+    // Every other voice, still in its silent start.
+    for _ in 1..engine::MAX_VOICES {
+        handle.send(Command::Preview { channel: 0 });
+    }
+
+    let before = render(&mut engine, 10, 10);
+    assert!((before[9] - 0.8).abs() < 1e-4, "only the first voice sounds: {}", before[9]);
+
+    // One more: the first gives way.
+    handle.send(Command::Preview { channel: 0 });
+    let after = render(&mut engine, 400, 400);
+    assert!(after[0] > 0.7, "not cut at once: {}", after[0]);
+    let steepest = after.windows(2).map(|w| w[0] - w[1]).fold(0.0f32, f32::max);
+    assert!(steepest < 0.05, "it fades smoothly: a drop of {steepest} in one frame");
+    assert!(after[399].abs() < 1e-6, "and is gone after the fade");
+}
+
