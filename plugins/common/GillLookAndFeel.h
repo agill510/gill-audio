@@ -4,7 +4,7 @@
 
 namespace gill
 {
-/** AG-Tune's colours: black and blue. The ground is near black, controls sit one step lighter,
+/** Gill-Tune's colours: black and blue. The ground is near black, controls sit one step lighter,
     text is a cool white in two strengths, and blue goes on the things that matter: the corrected
     pitch, Retune Speed and each knob's value. */
 namespace palette

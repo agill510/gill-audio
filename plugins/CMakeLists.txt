@@ -18,7 +18,7 @@ project(GillPlugins VERSION 0.1.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# JUCE: a local checkout if given, otherwise the pinned release (same as AG-Tune).
+# JUCE: a local checkout if given, otherwise the pinned release (same as Gill-Tune).
 set(GILL_JUCE_DIR "" CACHE PATH "Local JUCE checkout")
 
 if(GILL_JUCE_DIR)

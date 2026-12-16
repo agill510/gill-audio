@@ -1,5 +1,5 @@
 //! Gill Audio's look: black and blue, Manrope for what you read, JetBrains Mono for captions and numbers.
-//! The same palette as AG-Tune.
+//! The same palette as Gill-Tune.
 
 use std::sync::Arc;
 

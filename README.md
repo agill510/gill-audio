@@ -6,7 +6,7 @@ third-party plugins: you bring your own samples. Written in Rust.
 **Status: early.** Working now: the channel rack (a step sequencer playing your samples), the
 playlist (patterns and audio clips arranged into a song), the mixer (a master and 32 inserts with
 eight effect slots each, and buses), a sample browser, recording from your microphone, saving and
-opening projects, and exporting to WAV or MP3. Six skins. Next: the piano roll, and AG-Tune built in
+opening projects, and exporting to WAV or MP3. Six skins. Next: the piano roll, and Gill-Tune built in
 as a vocal tuner.
 
 ## Effects
@@ -31,7 +31,7 @@ host's buffer size, and processing never allocates memory (tested under random a
 ### The plugin versions
 
 `plugins/` builds all eight as VST3 and AU plugins (C++ and JUCE around the same Rust effects,
-through `crates/gill-dsp-ffi`), in AG-Tune's style: presets you can save and rename, knobs with
+through `crates/gill-dsp-ffi`), in Gill-Tune's style: presets you can save and rename, knobs with
 the effect's own value text, and a display for each (the EQ's curve with draggable bands, the
 compressor's curve and meters, the delay's repeats, the reverb's decay...).
 
