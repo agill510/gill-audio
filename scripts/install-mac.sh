@@ -48,6 +48,8 @@ if [[ -d "/Applications/Gill Audio.app" ]]; then
 fi
 
 cp -R "target/Gill Audio.app" /Applications/
+# So Finder and the Dock pick up the icon rather than one they remember.
+touch "/Applications/Gill Audio.app"
 echo "Installed: /Applications/Gill Audio.app"
 
 if [[ "${1:-}" == "--plugins" ]]; then

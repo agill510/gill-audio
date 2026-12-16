@@ -128,7 +128,7 @@ Like FL Studio: make patterns in the channel rack, arrange them on the playlist.
 crates/gill-dsp      the effects (shared with the AG plugins). No UI.
 crates/gill-engine   the audio engine: transport, sequencer, sampler, mixer, sample loading. No UI.
 crates/gill-app      the app: window and controls (egui), audio output (cpal).
-scripts/             building the macOS app
+scripts/             building the macOS app (its icon: crates/gill-app/assets/icon, drawn by draw-icon.js)
 ```
 
 - **The audio thread never waits or allocates.** The UI sends the engine commands through a
