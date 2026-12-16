@@ -306,8 +306,9 @@ impl GillApp {
     }
 
     /// Wheel scrolls up and down, Shift+wheel sideways, Ctrl+wheel (or a pinch) zooms on the pointer.
+    /// Only while the pointer is on the playlist itself, not on a window lying over it.
     fn playlist_scroll(&mut self, ui: &mut egui::Ui, area: Rect) {
-        let Some(pointer) = ui.input(|i| i.pointer.hover_pos()).filter(|p| area.contains(*p)) else {
+        let Some(pointer) = crate::widgets::pointer_over(ui, area) else {
             return;
         };
 

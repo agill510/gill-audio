@@ -579,7 +579,7 @@ fn eq_contents(ui: &mut egui::Ui, effect: &EffectUi, actions: &mut Vec<Action>) 
         if response.hovered()
             && let Some(q) = band.q
         {
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            let scroll = crate::widgets::take_scroll_y(ui);
 
             if scroll != 0.0 {
                 let info = &eq::PARAMS[q];

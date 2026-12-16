@@ -4,6 +4,19 @@ use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Strok
 
 use crate::theme::{self, *};
 
+/// Where the pointer is, if it is over `rect` in this ui's own window: `None` when another
+/// window or panel sits on top of `rect` there. Raw scroll and pinch input must go through
+/// this, or a trackpad swipe over one window also moves the one underneath it.
+pub fn pointer_over(ui: &egui::Ui, rect: Rect) -> Option<Pos2> {
+    ui.rect_contains_pointer(rect).then(|| ui.input(|i| i.pointer.hover_pos())).flatten()
+}
+
+/// Takes the vertical scroll for a control under the pointer, so the scroll area around it
+/// doesn't also move.
+pub fn take_scroll_y(ui: &egui::Ui) -> f32 {
+    ui.input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta.y))
+}
+
 /// A slim horizontal slider drawn as a bar: drag to change, double-click to reset.
 #[allow(clippy::too_many_arguments)]
 pub fn mini_slider(
@@ -128,7 +141,7 @@ pub fn knob(ui: &mut egui::Ui, id: egui::Id, info: &gill_engine::gill_dsp::Param
     }
 
     if response.hovered() && enabled {
-        let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+        let scroll = take_scroll_y(ui);
 
         if scroll != 0.0 {
             position = (position + scroll / 600.0).clamp(0.0, 1.0);
@@ -269,4 +282,53 @@ pub fn inline_name(ui: &mut egui::Ui, rect: Rect, id: egui::Id, current: &str, f
 
     response.on_hover_text("Click to rename");
     renamed
+}
+
+#[cfg(test)]
+mod scroll_tests {
+    use super::*;
+    use eframe::egui::{Context, Event, Id, Order, RawInput, pos2};
+
+    /// One frame: a big "playlist" area with a smaller "mixer" window on top of part of it.
+    /// Returns what `pointer_over` said in each.
+    fn frame(ctx: &Context, pointer: Pos2) -> (Option<Pos2>, Option<Pos2>) {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))),
+            events: vec![Event::PointerMoved(pointer)],
+            ..Default::default()
+        };
+        let mut seen = (None, None);
+        let mut output = ctx.run_ui(input, |ui| {
+            let ctx = ui.ctx().clone();
+            let below = Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 400.0));
+            let above = Rect::from_min_size(pos2(100.0, 200.0), vec2(300.0, 300.0));
+            egui::Area::new(Id::unique("playlist")).order(Order::Middle).fixed_pos(below.min).show(&ctx, |ui| {
+                ui.allocate_rect(Rect::from_min_size(below.min, below.size()), Sense::hover());
+                seen.0 = pointer_over(ui, below);
+            });
+            egui::Area::new(Id::unique("mixer")).order(Order::Foreground).fixed_pos(above.min).show(&ctx, |ui| {
+                ui.allocate_rect(Rect::from_min_size(above.min, above.size()), Sense::hover());
+                seen.1 = pointer_over(ui, above);
+            });
+        });
+        output.textures_delta.clear();
+        seen
+    }
+
+    #[test]
+    fn scroll_over_a_window_does_not_reach_the_one_under_it() {
+        let ctx = Context::default();
+        // New areas are sized invisibly first, and layers are hit-tested against the previous
+        // frame, so let them settle.
+        for _ in 0..3 {
+            frame(&ctx, pos2(200.0, 300.0));
+        }
+        let (playlist, mixer) = frame(&ctx, pos2(200.0, 300.0));
+        assert!(mixer.is_some(), "the mixer is under the pointer");
+        assert!(playlist.is_none(), "the playlist is covered by the mixer there");
+
+        let (playlist, mixer) = frame(&ctx, pos2(50.0, 50.0));
+        assert!(playlist.is_some(), "uncovered playlist still scrolls");
+        assert!(mixer.is_none());
+    }
 }
