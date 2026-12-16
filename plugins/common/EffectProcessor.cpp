@@ -113,13 +113,14 @@ void EffectProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
         gill_fx_set_param (fx.get(), (int) i, sent[i]);
     }
 
-    const bool rateChanged = std::abs (sampleRate - getSampleRate()) > 0.5;
     gill_fx_prepare (fx.get(), sampleRate, samplesPerBlock);
     scratch.setSize (2, juce::jmax (1, samplesPerBlock));
     setLatencySamples (gill_fx_latency (fx.get()));
 
-    // A loaded impulse response was converted for the old rate: convert it again.
-    if (rateChanged && customFile.existsAsFile())
+    // A loaded impulse response converted for another rate (an old one, or a guess made before the
+    // host said: a session reopened at 44.1 kHz) is converted again. The host has already set
+    // getSampleRate() to the new rate by now, so the rate it was made for is what's compared.
+    if (customFile.existsAsFile() && std::abs (customRate - sampleRate) > 0.5)
         loadImpulseResponse (customFile, false);
 }
 
@@ -195,6 +196,9 @@ juce::String EffectProcessor::loadImpulseResponse (const juce::File& file, bool 
         return "Can't read " + file.getFileName() + " as audio.";
 
     const int frames = (int) juce::jmin<juce::int64> (reader->lengthInSamples, (juce::int64) (10.0 * reader->sampleRate));
+
+    if (frames <= 0 || reader->sampleRate <= 0.0)
+        return file.getFileName() + " has no audio in it.";
     juce::AudioBuffer<float> audio (2, frames);
     reader->read (&audio, 0, frames, 0, true, true);
 
@@ -218,6 +222,7 @@ juce::String EffectProcessor::loadImpulseResponse (const juce::File& file, bool 
 
     gill_ir_sender_collect (irSender);
     customFile = file;
+    customRate = currentSampleRate();
     customSeconds = converted / currentSampleRate();
     customEnvelope.assign (envelopePoints, 0.0f);
     float loudest = 0.0f;

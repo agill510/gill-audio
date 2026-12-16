@@ -14,9 +14,6 @@ use super::{Destination, GillApp, Loaded};
 use crate::record::{Recorder, write_take};
 use crate::theme::*;
 
-/// The longest take (what a sample may be).
-const MAX_TAKE_SECONDS: f64 = 595.0;
-
 pub(super) struct Recording {
     recorder: Recorder,
     pub track: usize,
@@ -55,7 +52,7 @@ impl GillApp {
         );
 
         // While recording the dot pulses with the input level.
-        let level = self.recording.as_ref().map_or(0.0, |r| r.recorder.level);
+        let level = self.recording.as_ref().map_or(0.0, |r| r.recorder.with_captured(|c| c.level));
         let radius = 6.0 + 2.5 * level.sqrt().min(1.0);
         painter.circle_filled(button.center(), if recording { radius } else { 6.0 }, if recording { warning() } else { text_dim() });
 
@@ -126,21 +123,23 @@ impl GillApp {
             return;
         };
 
-        r.recorder.level *= 0.85;
-        r.recorder.collect();
-
         // The new audio's loudness, for the playlist to draw.
         let per_peak = (r.recorder.sample_rate as f64 / PEAKS_PER_SECOND) as usize;
+        let peaks = &mut r.peaks;
 
-        while (r.peaks.len() + 1) * per_peak <= r.recorder.left.len() {
-            let from = r.peaks.len() * per_peak;
-            let to = from + per_peak;
-            let peak = r.recorder.left[from..to].iter().chain(&r.recorder.right[from..to]).fold(0.0f32, |m, v| m.max(v.abs()));
-            r.peaks.push(peak.min(1.0));
-        }
+        r.recorder.with_captured(|c| {
+            c.level *= 0.85;
+
+            while (peaks.len() + 1) * per_peak <= c.left.len() {
+                let from = peaks.len() * per_peak;
+                let to = from + per_peak;
+                let peak = c.left[from..to].iter().chain(&c.right[from..to]).fold(0.0f32, |m, v| m.max(v.abs()));
+                peaks.push(peak.min(1.0));
+            }
+        });
 
         // Takes are loaded like any sample, which allows up to 10 minutes.
-        if r.recorder.seconds() >= MAX_TAKE_SECONDS {
+        if r.recorder.seconds() >= crate::record::MAX_TAKE_SECONDS as f64 {
             self.stop_recording();
             self.say("Recording stopped at 10 minutes, the longest take Gill Audio keeps.".into());
         }
@@ -167,7 +166,7 @@ impl GillApp {
             self.say("Some of the recording was lost: the computer fell behind.".into());
         }
 
-        let path = next_take_path(&self.recordings_folder());
+        let path = next_take_path(&self.recordings_folder(), &self.project.takes);
         self.project.takes.push(path.clone());
         let rate = self.output.handle.shared.sample_rate;
         let tx = self.loaded_tx.clone();
@@ -199,7 +198,8 @@ impl GillApp {
     }
 }
 
-/// "Take 1.wav", "Take 2.wav"… the first that isn't taken.
-fn next_take_path(folder: &Path) -> PathBuf {
-    (1..).map(|n| folder.join(format!("Take {n}.wav"))).find(|p| !p.exists()).expect("some take number is free")
+/// "Take 1.wav", "Take 2.wav"… the first that isn't taken: on disk, or by a take still being
+/// written (a quick second take mustn't get the same name and overwrite it).
+fn next_take_path(folder: &Path, takes: &[PathBuf]) -> PathBuf {
+    (1..).map(|n| folder.join(format!("Take {n}.wav"))).find(|p| !p.exists() && !takes.contains(p)).expect("some take number is free")
 }

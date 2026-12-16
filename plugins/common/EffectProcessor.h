@@ -73,6 +73,8 @@ private:
     juce::File customFile;
     std::vector<float> customEnvelope;
     double customSeconds = 0.0;
+    /** The sample rate the custom impulse response was converted for. */
+    double customRate = 0.0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (EffectProcessor)
 };

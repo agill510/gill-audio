@@ -187,6 +187,9 @@ pub struct EffectUi {
     /// For the convolver: hands the running copy your own impulse responses, and the one loaded.
     pub ir_sender: Option<IrSender>,
     pub custom_ir: Option<CustomIr>,
+    /// For the convolver: an impulse response of your own the project names but that couldn't be
+    /// found (kept so saving doesn't drop it).
+    pub missing_ir: Option<PathBuf>,
     /// For the EQ: a copy that isn't run, only asked for its curve.
     pub curve: Option<Box<EqEffect>>,
     /// The EQ band being edited.
@@ -212,7 +215,17 @@ impl EffectUi {
             eq
         });
         let values = kind.params().iter().map(|p| p.default).collect();
-        Self { kind, values, bypassed: false, ir_sender: None, custom_ir: None, curve, band: 2, meters: [0.0, -120.0, -120.0] }
+        Self {
+            kind,
+            values,
+            bypassed: false,
+            ir_sender: None,
+            custom_ir: None,
+            missing_ir: None,
+            curve,
+            band: 2,
+            meters: [0.0, -120.0, -120.0],
+        }
     }
 
     /// A new effect at its default settings, and its running copy for the audio thread.
@@ -456,6 +469,18 @@ impl Project {
         }
     }
 
+    /// The samples the project's audio comes from, as loaded from their files: the channels', and
+    /// the clips' (for an edited clip, its original: the audio made from it carries the same path
+    /// and must never stand in for the file).
+    pub fn source_samples(&self) -> Vec<Arc<SampleData>> {
+        let clips = self.clips.iter().filter_map(|c| match (&c.kind, &c.edit) {
+            (_, Some(edit)) => Some(edit.original.clone()),
+            (ClipKind::Audio(s), None) => Some(s.clone()),
+            (ClipKind::Pattern(_), None) => None,
+        });
+        self.channels.iter().map(|c| c.sample.clone()).chain(clips).collect()
+    }
+
     /// Whether a sample file is used anywhere: by a channel or a clip.
     pub fn uses(&self, path: &std::path::Path) -> bool {
         let is = |s: &SampleData| s.path.as_deref() == Some(path);
@@ -529,6 +554,106 @@ pub fn project_commands(project: &mut Project, sample_rate: f64, keep_senders: b
     commands.push(Command::SetCompensation(Box::new(project.compensation(sample_rate))));
     commands.push(Command::SetSong(Arc::new(project.song())));
     commands
+}
+
+/// What the engine needs to go from playing `old` to playing `new` without stopping: settings that
+/// changed are sent, and effects of the same kind (with the same impulse response) are kept running
+/// and moved into `new`, so their sound carries on. Effects that came or went are made or removed.
+/// Nothing is reset, so playback goes on through it (going back in the History).
+pub fn update_commands(old: &mut Project, new: &mut Project, sample_rate: f64) -> Vec<Command> {
+    let mut commands = Vec::new();
+
+    for channel in 0..old.channels.len().max(new.channels.len()) {
+        let before = old.channels.get(channel);
+
+        match new.channels.get(channel) {
+            Some(c) => {
+                if before.is_none_or(|b| !Arc::ptr_eq(&b.sample, &c.sample)) {
+                    commands.push(Command::SetSample { channel, sample: Some(c.sample.clone()) });
+                }
+
+                commands.push(Command::SetChannelGain { channel, gain: c.gain });
+                commands.push(Command::SetChannelPan { channel, pan: c.pan });
+                commands.push(Command::SetChannelMute { channel, muted: c.muted });
+                commands.push(Command::SetChannelRoute { channel, track: c.route });
+            }
+            None => commands.push(Command::SetSample { channel, sample: None }),
+        }
+    }
+
+    for (track, (before, after)) in old.mixer.iter_mut().zip(new.mixer.iter_mut()).enumerate() {
+        if before.gain != after.gain {
+            commands.push(Command::SetTrackGain { track, gain: after.gain });
+        }
+
+        if before.pan != after.pan {
+            commands.push(Command::SetTrackPan { track, pan: after.pan });
+        }
+
+        if before.muted != after.muted {
+            commands.push(Command::SetTrackMute { track, muted: after.muted });
+        }
+
+        if before.solo != after.solo {
+            commands.push(Command::SetTrackSolo { track, solo: after.solo });
+        }
+
+        if before.effects_on != after.effects_on {
+            commands.push(Command::SetTrackEffectsOn { track, on: after.effects_on });
+        }
+
+        for (slot, (was, will)) in before.effects.iter_mut().zip(after.effects.iter_mut()).enumerate() {
+            match (was.take(), will.as_mut()) {
+                (Some(mut running), Some(wanted)) if same_running_effect(&running, wanted) => {
+                    for (index, &value) in wanted.values.iter().enumerate() {
+                        if running.values.get(index) != Some(&value) {
+                            running.set(index, value);
+                            commands.push(Command::SetEffectParam { track, slot, index, value });
+                        }
+                    }
+
+                    if running.bypassed != wanted.bypassed {
+                        running.bypassed = wanted.bypassed;
+                        commands.push(Command::SetEffectBypass { track, slot, bypassed: wanted.bypassed });
+                    }
+
+                    running.missing_ir = wanted.missing_ir.take();
+                    *will = Some(running);
+                }
+                (_, Some(wanted)) => {
+                    let (instance, sender) = wanted.instance(sample_rate);
+                    wanted.ir_sender = sender;
+                    commands.push(Command::SetEffect { track, slot, effect: Some(instance) });
+                    commands.push(Command::SetEffectBypass { track, slot, bypassed: wanted.bypassed });
+                }
+                (Some(_), None) => commands.push(Command::SetEffect { track, slot, effect: None }),
+                (None, None) => {}
+            }
+        }
+    }
+
+    if old.routing != new.routing {
+        commands.push(Command::SetRouting(Arc::new(new.routing.clone())));
+    }
+
+    if old.latencies(sample_rate) != new.latencies(sample_rate) || old.routing != new.routing {
+        commands.push(Command::SetCompensation(Box::new(new.compensation(sample_rate))));
+    }
+
+    commands.push(Command::SetSong(Arc::new(new.song())));
+    commands
+}
+
+/// Whether a running effect can carry on as `wanted`: the same kind, and for a convolver the same
+/// impulse response of your own.
+fn same_running_effect(running: &EffectUi, wanted: &EffectUi) -> bool {
+    let same_ir = match (&running.custom_ir, &wanted.custom_ir) {
+        (Some(a), Some(b)) => Arc::ptr_eq(&a.ir, &b.ir),
+        (None, None) => true,
+        _ => false,
+    };
+
+    running.kind == wanted.kind && same_ir
 }
 
 #[cfg(test)]
@@ -639,5 +764,40 @@ mod tests {
         // One second at 120 BPM is 8 sixteenths.
         let second = Arc::new(SampleData::from_channels("hit", vec![0.0; 48_000], vec![0.0; 48_000]));
         assert_eq!(project.natural_length(&ClipKind::Audio(second), 120.0, 48_000.0), 8 * TICKS_PER_STEP);
+    }
+
+    /// Going back in the History doesn't stop or rebuild what plays: effects that stay keep
+    /// running (only their changed settings are sent), and nothing is reset.
+    #[test]
+    fn going_back_keeps_running_effects_and_playback() {
+        let mut old = Project::new();
+        old.add_channel(channel("kick"));
+        let (mut eq, _) = EffectUi::create(Kind::Eq, 48_000.0);
+        eq.band = 4; // something only the running one knows
+        old.mixer[1].effects[0] = Some(eq);
+        let (reverb, _) = EffectUi::create(Kind::Reverb, 48_000.0);
+        old.mixer[1].effects[1] = Some(reverb);
+
+        let mut new = Project::new();
+        new.add_channel(ChannelUi { gain: 0.5, ..channel("kick") });
+        new.channels[0].sample = old.channels[0].sample.clone();
+        let mut eq = EffectUi::new(Kind::Eq, 48_000.0);
+        eq.set(gill_engine::gill_dsp::eq::p::BELL1 + 2, 3.0);
+        new.mixer[1].effects[0] = Some(eq);
+        new.mixer[1].effects[2] = Some(EffectUi::new(Kind::Delay, 48_000.0));
+
+        let commands = update_commands(&mut old, &mut new, 48_000.0);
+        let text: Vec<String> = commands.iter().map(|c| format!("{c:?}")).collect();
+
+        assert!(!text.iter().any(|c| c.starts_with("Stop") || c.starts_with("Reset")), "{text:?}");
+        assert!(!text.iter().any(|c| c.starts_with("SetSample")), "the same sample isn't sent again");
+        assert!(text.iter().any(|c| c.starts_with("SetChannelGain")));
+        // The EQ carries on, with its one changed setting.
+        assert_eq!(new.mixer[1].effects[0].as_ref().unwrap().band, 4);
+        assert!(text.iter().any(|c| c == "SetEffectParam { track: 1, slot: 0, index: 9, value: 3.0 }"), "{text:?}");
+        assert!(!text.iter().any(|c| c.starts_with("SetEffect { track: 1, slot: 0")));
+        // The reverb went, the delay came.
+        assert!(text.iter().any(|c| c.starts_with("SetEffect { track: 1, slot: 1, effect: None")));
+        assert!(text.iter().any(|c| c.starts_with("SetEffect { track: 1, slot: 2, effect: Some")));
     }
 }

@@ -12,7 +12,7 @@ namespace
     class TuneView final : public EffectView
     {
     public:
-        explicit TuneView (EffectProcessor& p) : EffectView (p, width, 690)
+        explicit TuneView (EffectProcessor& p) : EffectView (p, width, 706)
         {
             for (auto* id : { "voice", "key", "scale" })
             {
@@ -142,6 +142,10 @@ namespace
             g.drawText (cents (sung), Rectangle<float> (area.getX() + 20.0f, area.getBottom() - 40.0f, 100.0f, 26.0f), Justification::centredLeft);
             g.setColour (palette::accentBright);
             g.drawText (cents (tuned), Rectangle<float> (area.getRight() - 120.0f, area.getBottom() - 40.0f, 100.0f, 26.0f), Justification::centredRight);
+
+            // Gill-Tune's engine is SnapTune's: its author is credited wherever it shows.
+            draw::label (g, "PITCH ENGINE: SNAPTUNE BY NICO FERNANDEZ, AGPL-3.0", { (float) margin, 676.0f, (float) (width - 2 * margin), 14.0f },
+                         Justification::centred);
         }
 
     private:

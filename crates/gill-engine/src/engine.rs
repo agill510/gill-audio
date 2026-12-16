@@ -26,6 +26,8 @@ pub const STEPS_PER_BEAT: usize = 4;
 pub const STEPS_PER_BAR: usize = 16;
 /// Sample voices playing at once across all channels; the oldest gives way when a new one needs room.
 pub const MAX_VOICES: usize = 128;
+/// Extra places for voices fading out after giving way, so the one taking over needn't cut them.
+const STEAL_ROOM: usize = 32;
 
 const COMMAND_CAPACITY: usize = 4096;
 const GARBAGE_CAPACITY: usize = 4096;
@@ -428,7 +430,7 @@ pub fn new(sample_rate: u32) -> (EngineHandle, Engine) {
         channels: vec![Channel::default(); MAX_CHANNELS],
         mixer: (0..MIXER_TRACKS).map(|_| MixerTrack::new(MAX_CHUNK)).collect(),
         routing: Arc::new(Routing::default()),
-        voices: (0..MAX_VOICES).map(|_| Voice::default()).collect(),
+        voices: (0..MAX_VOICES + STEAL_ROOM).map(|_| Voice::default()).collect(),
         voices_started: 0,
         fade_step: (1.0 / (FADE_SECONDS * rate).max(1.0)) as f32,
         ramp_frames: ((RAMP_SECONDS * rate) as usize).max(1),
@@ -982,13 +984,22 @@ impl Engine {
         });
     }
 
-    /// Puts `voice` in a free slot, or else in place of the oldest voice.
+    /// Puts `voice` in a free slot. When [`MAX_VOICES`] are already sounding, the oldest gives way:
+    /// it fades out quickly (in a place of its own) instead of being cut mid-wave, which clicks.
     fn claim_voice(&mut self, mut voice: Voice) {
-        let index = self
-            .voices
-            .iter()
-            .position(|v| !v.is_active())
-            .unwrap_or_else(|| self.voices.iter().enumerate().min_by_key(|(_, v)| v.started).map_or(0, |(i, _)| i));
+        let sounding = self.voices.iter().filter(|v| v.is_active() && !v.fading).count();
+
+        if sounding >= MAX_VOICES
+            && let Some(oldest) = self.voices.iter_mut().filter(|v| v.is_active() && !v.fading).min_by_key(|v| v.started)
+        {
+            oldest.fading = true;
+        }
+
+        // A free place; failing that (every place fading too), the quietest of those fading.
+        let index = self.voices.iter().position(|v| !v.is_active()).unwrap_or_else(|| {
+            let quietest = self.voices.iter().enumerate().filter(|(_, v)| v.fading).min_by(|(_, a), (_, b)| a.fade.total_cmp(&b.fade));
+            quietest.or_else(|| self.voices.iter().enumerate().min_by_key(|(_, v)| v.started)).map_or(0, |(i, _)| i)
+        });
 
         self.voices_started += 1;
         voice.started = self.voices_started;

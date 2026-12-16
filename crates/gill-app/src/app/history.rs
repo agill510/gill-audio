@@ -12,6 +12,9 @@ use gill_engine::gill_dsp::convolver::PreparedIr;
 use serde_json::Value;
 
 use super::GillApp;
+
+/// Edited clips' audio kept for going back in the History.
+const CLIP_CACHE: usize = 32;
 use crate::project_file::{self, ProjectFile};
 
 struct Step {
@@ -135,17 +138,31 @@ impl GillApp {
     /// Keeps the samples (and impulse responses) the project uses, so going back in the History
     /// finds them without loading them again.
     pub(super) fn remember_samples(&mut self) {
-        let samples =
-            self.project.channels.iter().map(|c| c.sample.clone()).chain(self.project.clips.iter().filter_map(|c| match &c.kind {
-                crate::project::ClipKind::Audio(s) => Some(s.clone()),
-                crate::project::ClipKind::Pattern(_) => None,
-            }));
+        let samples = self.project.source_samples();
 
         for sample in samples {
             if let Some(path) = sample.path.clone() {
                 self.sample_cache.insert(path, sample);
             }
         }
+
+        // The audio made for edited clips, so going back needn't make it again (the latest few).
+        for clip in &self.project.clips {
+            if let (crate::project::ClipKind::Audio(sample), Some(edit)) = (&clip.kind, &clip.edit) {
+                let known = self.clip_cache.iter().any(|p| Arc::ptr_eq(&p.sample, sample));
+
+                if !known {
+                    self.clip_cache.push(project_file::ProcessedClip {
+                        original: edit.original.clone(),
+                        settings: edit.settings.clone(),
+                        sample: sample.clone(),
+                    });
+                }
+            }
+        }
+
+        let excess = self.clip_cache.len().saturating_sub(CLIP_CACHE);
+        self.clip_cache.drain(..excess);
 
         for effect in self.project.mixer.iter().flat_map(|t| t.effects.iter().flatten()) {
             if let Some(custom) = &effect.custom_ir
@@ -201,10 +218,11 @@ impl GillApp {
             samples: self.sample_cache.iter().map(|(p, s)| (p.clone(), s.clone())).collect::<HashMap<PathBuf, Arc<SampleData>>>(),
             impulses: self.ir_cache.iter().map(|(p, i)| (p.clone(), i.clone())).collect::<HashMap<PathBuf, Arc<PreparedIr>>>(),
             missing: Vec::new(),
+            clips: self.clip_cache.clone(),
         };
         let tempo = file.tempo;
         let project = file.into_project(&loaded, Path::new("/"), self.sample_rate());
-        self.install_project(project, tempo, true);
+        self.restore_project(project, tempo);
         self.history.current = index;
         self.say(format!("Back to: {}", self.history.steps[index].label));
     }

@@ -148,14 +148,17 @@ pub struct GillApp {
     loaded_rx: Receiver<Loaded>,
     loading: usize,
     message: Option<(String, Instant)>,
+    /// When the audio output stopped: when to try opening it again.
+    reconnect: Option<Instant>,
     cpu: f32,
     /// While the mouse is held on the step grid: whether steps it passes over are switched on or off.
     painting: Option<bool>,
     playlist: playlist::PlaylistState,
     /// The project changed: send the engine the new song at the end of the frame.
     song_dirty: bool,
-    /// Waveform outlines of the samples on the playlist, by sample.
-    overviews: HashMap<usize, Arc<Vec<f32>>>,
+    /// Waveform outlines of the samples on the playlist, by sample (its address, checked against the
+    /// sample itself: a freed sample's address can be reused by another).
+    overviews: HashMap<usize, (std::sync::Weak<SampleData>, Arc<Vec<f32>>)>,
     /// Effect windows open, by mixer track and slot (the last drawn on top).
     open_effects: Vec<(usize, usize)>,
     /// An effect window to bring to the front.
@@ -175,6 +178,8 @@ pub struct GillApp {
     /// Every sample and impulse response the project has used, by file, for going back in the History.
     sample_cache: HashMap<PathBuf, Arc<SampleData>>,
     ir_cache: HashMap<PathBuf, Arc<PreparedIr>>,
+    /// Edited audio clips' audio, kept so going back in the History needn't make it again.
+    clip_cache: Vec<crate::project_file::ProcessedClip>,
     settings: Settings,
     /// The settings as last saved: when they differ, they're saved again.
     saved_settings: String,
@@ -218,6 +223,7 @@ impl GillApp {
             loaded_rx,
             loading: 0,
             message: None,
+            reconnect: None,
             cpu: 0.0,
             painting: None,
             playlist: playlist::PlaylistState::default(),
@@ -235,6 +241,7 @@ impl GillApp {
             history: history::History::new("New project", String::new()),
             sample_cache: HashMap::new(),
             ir_cache: HashMap::new(),
+            clip_cache: Vec::new(),
             saved_settings: serde_json::to_string(&settings).unwrap_or_default(),
             browser: browser::BrowserState::default(),
             files: files::Files::new(&Project::new(), 140.0),
@@ -440,24 +447,40 @@ impl GillApp {
 
     /// The outline of a sample's waveform (peaks, 0..1), worked out once per sample.
     fn overview(&mut self, sample: &Arc<SampleData>) -> Arc<Vec<f32>> {
-        let key = Arc::as_ptr(sample) as usize;
+        if let Some(known) = self.overview_of(sample) {
+            return known;
+        }
 
-        self.overviews
-            .entry(key)
-            .or_insert_with(|| {
-                const POINTS: usize = 2048;
-                let frames = sample.frames().max(1);
-                Arc::new(
-                    (0..POINTS)
-                        .map(|k| {
-                            let (start, end) = (k * frames / POINTS, ((k + 1) * frames / POINTS).max(k * frames / POINTS + 1).min(frames));
-                            (start..end).map(|i| sample.left[i].abs().max(sample.right[i].abs())).fold(0.0f32, f32::max).min(1.0)
-                        })
-                        .collect(),
-                )
-            })
-            .clone()
+        // Outlines of samples no longer held anywhere go.
+        self.overviews.retain(|_, (weak, _)| weak.strong_count() > 0);
+
+        const POINTS: usize = 2048;
+        let frames = sample.frames().max(1);
+        let outline: Arc<Vec<f32>> = Arc::new(
+            (0..POINTS)
+                .map(|k| {
+                    let (start, end) = (k * frames / POINTS, ((k + 1) * frames / POINTS).max(k * frames / POINTS + 1).min(frames));
+                    (start..end).map(|i| sample.left[i].abs().max(sample.right[i].abs())).fold(0.0f32, f32::max).min(1.0)
+                })
+                .collect(),
+        );
+        self.overviews.insert(Arc::as_ptr(sample) as usize, (Arc::downgrade(sample), outline.clone()));
+        outline
     }
+
+    /// The outline already worked out for this very sample, if any.
+    fn overview_of(&self, sample: &Arc<SampleData>) -> Option<Arc<Vec<f32>>> {
+        let (weak, outline) = self.overviews.get(&(Arc::as_ptr(sample) as usize))?;
+        weak.upgrade().is_some_and(|s| Arc::ptr_eq(&s, sample)).then(|| outline.clone())
+    }
+}
+
+/// How often to try opening the audio output again after it stopped (a device unplugged).
+const RECONNECT_EVERY: Duration = Duration::from_secs(2);
+
+/// Whether an output is really playing: opened without a problem and not failed since.
+fn output_works(output: &Output) -> bool {
+    output.problem.is_none() && !output.has_failed()
 }
 
 impl eframe::App for GillApp {
@@ -467,9 +490,27 @@ impl eframe::App for GillApp {
         self.collect_effect_garbage();
         self.receive_loaded();
 
-        if self.output.has_failed() && self.output.problem.is_none() {
+        if self.output.has_failed() && self.reconnect.is_none() {
             self.output.problem = Some("the audio output stopped".into());
-            self.say("The audio output stopped. Restart Gill Audio to reconnect.".into());
+            self.reconnect = Some(Instant::now() + RECONNECT_EVERY);
+            self.say("The audio output stopped. Reconnecting…".into());
+        }
+
+        if let Some(at) = self.reconnect {
+            let now = Instant::now();
+
+            if now >= at {
+                self.reopen_output(&ctx, true);
+
+                if output_works(&self.output) {
+                    self.reconnect = None;
+                    self.say(format!("Audio output back: {}", self.output.description));
+                } else {
+                    self.reconnect = Some(now + RECONNECT_EVERY);
+                }
+            }
+
+            ctx.request_repaint_after(at.saturating_duration_since(now).max(Duration::from_millis(100)));
         }
 
         // Keyboard, as in FL Studio: Space plays and stops, L switches pattern/song, F5 the

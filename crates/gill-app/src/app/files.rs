@@ -169,7 +169,7 @@ impl GillApp {
 
     /// Makes `project` the one being worked on, and has the engine play it from scratch.
     fn load_project(&mut self, project: Project, tempo: f64, path: Option<PathBuf>) {
-        self.install_project(project, tempo, false);
+        self.install_project(project, tempo);
         self.project.keep_a_spare_track();
         self.files.saved = snapshot(&self.project, tempo, path.as_deref());
         self.files.path = path;
@@ -177,9 +177,8 @@ impl GillApp {
         self.start_history(if self.files.path.is_some() { "Opened the project" } else { "New project" });
     }
 
-    /// Puts `project` in place and has the engine play it from scratch. `keep_view`: leave the
-    /// windows, the playlist's place and the transport as they are (going back in the History).
-    pub(super) fn install_project(&mut self, project: Project, tempo: f64, keep_view: bool) {
+    /// Puts `project` in place and has the engine play it from scratch (a project opened or new).
+    pub(super) fn install_project(&mut self, project: Project, tempo: f64) {
         self.playing = false;
         self.send(Command::Stop);
         self.send(Command::Reset);
@@ -187,23 +186,13 @@ impl GillApp {
         self.tempo = tempo;
         self.remember_samples();
 
-        if keep_view {
-            self.playlist.selected_clip = None;
-            self.project.current_pattern = self.project.current_pattern.min(self.project.patterns.len() - 1);
-            self.open_effects.retain(|&(t, s)| self.project.mixer[t].effects[s].is_some());
-        } else {
-            self.mode = PlayMode::Pattern(self.project.current_pattern);
-            self.position = 0;
-            self.open_effects.clear();
-            self.overviews.clear();
-            self.selected_track = gill_engine::MASTER;
-            self.playlist = super::playlist::PlaylistState::default();
-            self.playlist.track_height = self.settings.track_height;
-        }
-
-        if let PlayMode::Pattern(_) = self.mode {
-            self.mode = PlayMode::Pattern(self.project.current_pattern);
-        }
+        self.mode = PlayMode::Pattern(self.project.current_pattern);
+        self.position = 0;
+        self.open_effects.clear();
+        self.overviews.clear();
+        self.selected_track = gill_engine::MASTER;
+        self.playlist = super::playlist::PlaylistState::default();
+        self.playlist.track_height = self.settings.track_height;
 
         let rate = self.sample_rate();
 
@@ -215,6 +204,35 @@ impl GillApp {
         self.send(Command::SetMode(self.mode));
         self.send(Command::SetRange(self.playlist.selection));
         self.send(Command::SetPosition(self.position));
+        self.song_dirty = false;
+    }
+
+    /// Puts `project` in place of the one playing without stopping (going back in the History):
+    /// only what differs reaches the engine, and effects that stay keep running.
+    pub(super) fn restore_project(&mut self, mut project: Project, tempo: f64) {
+        let rate = self.sample_rate();
+        let commands = crate::project::update_commands(&mut self.project, &mut project, rate);
+        self.project = project;
+        self.remember_samples();
+        self.playlist.selected_clip = None;
+        self.project.current_pattern = self.project.current_pattern.min(self.project.patterns.len() - 1);
+        self.open_effects.retain(|&(t, s)| self.project.mixer[t].effects[s].is_some());
+
+        for command in commands {
+            self.send(command);
+        }
+
+        self.compensation_sent = Some((self.project.latencies(rate), self.project.routing.clone()));
+
+        if (tempo - self.tempo).abs() > 1e-9 {
+            self.tempo = tempo;
+            self.send(Command::SetTempo(tempo));
+        }
+
+        if let PlayMode::Pattern(_) = self.mode {
+            self.set_mode(PlayMode::Pattern(self.project.current_pattern));
+        }
+
         self.song_dirty = false;
     }
 

@@ -3,31 +3,109 @@
 //! through a lock-free ring; the UI collects it. When recording stops, the take is lined up with
 //! the song using both streams' clocks, so it sits where you played it.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample, Stream, StreamConfig};
 
 use crate::audio::device_name;
 
-/// Seconds of input the ring holds before the UI must have collected it.
+/// Seconds of input the ring holds before the collector must have taken it.
 const RING_SECONDS: usize = 8;
+/// How often the collector empties the ring.
+const COLLECT_EVERY: Duration = Duration::from_millis(10);
+/// The longest take kept: just under the 10 minutes a sample may be.
+pub const MAX_TAKE_SECONDS: usize = 595;
 
 pub struct Recorder {
-    _stream: Stream,
-    ring: rtrb::Consumer<f32>,
-    channels: usize,
+    /// Dropped first when finishing, so nothing more comes in.
+    stream: Option<Stream>,
+    /// What has been captured so far, filled by the collector thread.
+    captured: Arc<Mutex<Captured>>,
+    stop: Arc<AtomicBool>,
+    collector: Option<JoinHandle<Collector>>,
     pub sample_rate: u32,
     /// When the first frame was captured, on the audio clock (nanoseconds; 0: not yet, or unknown).
     first_capture: Arc<AtomicU64>,
-    /// Set if the ring ever filled (the UI fell behind and some input was lost).
+    /// Set if the ring ever filled (the collector fell behind and some input was lost).
     overflowed: Arc<AtomicBool>,
+    pub device: String,
+}
+
+/// The take so far.
+#[derive(Default)]
+pub struct Captured {
     pub left: Vec<f32>,
     pub right: Vec<f32>,
     /// The loudest input since the UI last looked.
     pub level: f32,
-    pub device: String,
+}
+
+/// Moves what the input callback hears out of its ring into the take. It runs on a thread of its
+/// own, not the UI's, so the take keeps coming in while the window is hidden or minimised (macOS
+/// slows or stops drawing then) or the UI is busy.
+struct Collector {
+    ring: rtrb::Consumer<f32>,
+    channels: usize,
+    captured: Arc<Mutex<Captured>>,
+    /// The take stops growing here (the longest a sample may be), even if nobody stops it.
+    max_frames: usize,
+}
+
+impl Collector {
+    fn drain(&mut self) {
+        let frames = self.ring.slots() / self.channels;
+
+        let Ok(chunk) = self.ring.read_chunk(frames * self.channels) else {
+            return;
+        };
+
+        let (first, second) = chunk.as_slices();
+        let mut captured = self.captured.lock().unwrap_or_else(|e| e.into_inner());
+        let Captured { left, right, level } = &mut *captured;
+        let mut frame = [0.0f32; 2];
+        let mut filled = 0;
+
+        for (i, &sample) in first.iter().chain(second).enumerate() {
+            // Mono inputs go to both sides; with more channels, the first two.
+            let channel = i % self.channels;
+
+            if channel < 2 {
+                frame[channel] = sample;
+                filled += 1;
+            }
+
+            if channel == self.channels - 1 {
+                if left.len() < self.max_frames {
+                    let (l, r) = (frame[0], if filled > 1 { frame[1] } else { frame[0] });
+                    left.push(l);
+                    right.push(r);
+                    *level = level.max(l.abs()).max(r.abs());
+                }
+
+                filled = 0;
+            }
+        }
+
+        drop(captured);
+        chunk.commit_all();
+    }
+
+    /// Drains the ring every few milliseconds until told to stop, then once more.
+    fn spawn(mut self, stop: Arc<AtomicBool>) -> JoinHandle<Collector> {
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                self.drain();
+                std::thread::sleep(COLLECT_EVERY);
+            }
+
+            self.drain();
+            self
+        })
+    }
 }
 
 /// A finished take, lined up with the song: frame 0 is the moment playback started.
@@ -63,62 +141,54 @@ impl Recorder {
         }?;
 
         stream.play().map_err(|e| format!("can't start the input: {e}"))?;
+        let captured = Arc::new(Mutex::new(Captured::default()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let collector =
+            Collector { ring, channels, captured: captured.clone(), max_frames: MAX_TAKE_SECONDS * config.sample_rate as usize }
+                .spawn(stop.clone());
 
         Ok(Self {
-            _stream: stream,
-            ring,
-            channels,
+            stream: Some(stream),
+            captured,
+            stop,
+            collector: Some(collector),
             sample_rate: config.sample_rate,
             first_capture,
             overflowed,
-            left: Vec::new(),
-            right: Vec::new(),
-            level: 0.0,
             device: name,
         })
     }
 
-    /// Moves what the input has heard into the take. Call it often (every UI frame).
-    pub fn collect(&mut self) {
-        let available = self.ring.slots();
-        let frames = available / self.channels;
-
-        let Ok(chunk) = self.ring.read_chunk(frames * self.channels) else {
-            return;
-        };
-
-        let (first, second) = chunk.as_slices();
-        let mut frame = Vec::with_capacity(self.channels);
-
-        for &sample in first.iter().chain(second) {
-            frame.push(sample);
-
-            if frame.len() == self.channels {
-                // Mono inputs go to both sides; with more channels, the first two.
-                let (l, r) = (frame[0], if self.channels > 1 { frame[1] } else { frame[0] });
-                self.left.push(l);
-                self.right.push(r);
-                self.level = self.level.max(l.abs()).max(r.abs());
-                frame.clear();
-            }
-        }
-
-        chunk.commit_all();
+    /// Looks at the take so far (briefly: the collector waits meanwhile).
+    pub fn with_captured<R>(&self, f: impl FnOnce(&mut Captured) -> R) -> R {
+        f(&mut self.captured.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     pub fn seconds(&self) -> f64 {
-        self.left.len() as f64 / self.sample_rate as f64
+        self.with_captured(|c| c.left.len()) as f64 / self.sample_rate as f64
     }
 
     /// Stops listening and lines the take up with the song. `play_heard_at` is when playback
     /// started at the speakers (on the same clock; 0 if unknown, and then nothing is moved).
     pub fn finish(mut self, play_heard_at: u64) -> Take {
-        self.collect();
+        drop(self.stream.take());
+        self.stop.store(true, Ordering::Relaxed);
+
+        if let Some(collector) = self.collector.take() {
+            let _ = collector.join();
+        }
+
         let captured_at = self.first_capture.load(Ordering::Relaxed);
-        let Recorder { left, right, sample_rate, overflowed, .. } = self;
-        let offset = alignment(captured_at, play_heard_at, sample_rate);
+        let Captured { left, right, .. } = std::mem::take(&mut *self.captured.lock().unwrap_or_else(|e| e.into_inner()));
+        let offset = alignment(captured_at, play_heard_at, self.sample_rate);
         let (left, right) = shift(left, right, offset);
-        Take { left, right, sample_rate, overflowed: overflowed.load(Ordering::Relaxed) }
+        Take { left, right, sample_rate: self.sample_rate, overflowed: self.overflowed.load(Ordering::Relaxed) }
+    }
+}
+
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
     }
 }
 
@@ -209,5 +279,31 @@ mod tests {
         assert_eq!((l, r), (vec![2.0, 3.0], vec![5.0, 6.0]));
         let (l, _) = shift(vec![1.0], vec![1.0], -2);
         assert_eq!(l, vec![0.0, 0.0, 1.0]);
+    }
+
+    /// The take comes in on its own thread: nobody has to ask for it (the window can be minimised).
+    #[test]
+    fn input_is_collected_without_the_ui() {
+        let (mut producer, ring) = rtrb::RingBuffer::new(1024);
+        let captured = Arc::new(Mutex::new(Captured::default()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread = Collector { ring, channels: 3, captured: captured.clone(), max_frames: 1000 }.spawn(stop.clone());
+
+        // Three channels a frame: the first two are kept.
+        for v in [0.1, -0.2, 9.0, 0.3, 0.4, 9.0] {
+            producer.push(v).unwrap();
+        }
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+
+        while captured.lock().unwrap().left.len() < 2 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        stop.store(true, Ordering::Relaxed);
+        thread.join().unwrap();
+        let c = captured.lock().unwrap();
+        assert_eq!((c.left.clone(), c.right.clone()), (vec![0.1, 0.3], vec![-0.2, 0.4]));
+        assert_eq!(c.level, 0.4);
     }
 }

@@ -71,6 +71,12 @@ unsafe fn write_text(text: &str, buffer: *mut c_char, size: usize) -> usize {
     text.len()
 }
 
+/// Runs `f`, giving `fallback` if it panics: a panic must never reach the host, where it would
+/// abort the whole DAW. (Costs nothing unless something panics.)
+fn guard<R>(fallback: R, f: impl FnOnce() -> R) -> R {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(fallback)
+}
+
 fn unit_code(unit: Unit) -> c_int {
     match unit {
         Unit::None => 0,
@@ -160,19 +166,21 @@ pub extern "C" fn gill_param_from_normalized(kind_index: c_int, index: c_int, po
 /// Makes an effect at its defaults, prepared for 48 kHz. Null for an unknown kind. Allocates.
 #[unsafe(no_mangle)]
 pub extern "C" fn gill_fx_create(kind_index: c_int) -> *mut GillFx {
-    let Some(kind) = kind(kind_index) else {
-        return std::ptr::null_mut();
-    };
+    guard(std::ptr::null_mut(), || {
+        let Some(kind) = kind(kind_index) else {
+            return std::ptr::null_mut();
+        };
 
-    let fx = if kind == Kind::Convolver {
-        let mut c = Convolver::new();
-        let sender = c.sender();
-        GillFx { effect: Box::new(c), sender }
-    } else {
-        GillFx { effect: kind.create(), sender: None }
-    };
+        let fx = if kind == Kind::Convolver {
+            let mut c = Convolver::new();
+            let sender = c.sender();
+            GillFx { effect: Box::new(c), sender }
+        } else {
+            GillFx { effect: kind.create(), sender: None }
+        };
 
-    Box::into_raw(Box::new(fx))
+        Box::into_raw(Box::new(fx))
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -185,23 +193,29 @@ pub unsafe extern "C" fn gill_fx_destroy(fx: *mut GillFx) {
 /// Allocates: call before processing starts (JUCE's prepareToPlay).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gill_fx_prepare(fx: *mut GillFx, sample_rate: c_double, max_block: c_int) {
-    if let Some(fx) = unsafe { fx.as_mut() } {
-        fx.effect.prepare(sample_rate, max_block.max(1) as usize);
-    }
+    guard((), || {
+        if let Some(fx) = unsafe { fx.as_mut() } {
+            fx.effect.prepare(sample_rate, max_block.max(1) as usize);
+        }
+    })
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gill_fx_reset(fx: *mut GillFx) {
-    if let Some(fx) = unsafe { fx.as_mut() } {
-        fx.effect.reset();
-    }
+    guard((), || {
+        if let Some(fx) = unsafe { fx.as_mut() } {
+            fx.effect.reset();
+        }
+    })
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gill_fx_set_param(fx: *mut GillFx, index: c_int, value: c_float) {
-    if let (Some(fx), Ok(index)) = (unsafe { fx.as_mut() }, usize::try_from(index)) {
-        fx.effect.set_param(index, value);
-    }
+    guard((), || {
+        if let (Some(fx), Ok(index)) = (unsafe { fx.as_mut() }, usize::try_from(index)) {
+            fx.effect.set_param(index, value);
+        }
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -214,21 +228,25 @@ pub unsafe extern "C" fn gill_fx_param(fx: *const GillFx, index: c_int) -> c_flo
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gill_fx_set_tempo(fx: *mut GillFx, bpm: c_double) {
-    if let Some(fx) = unsafe { fx.as_mut() } {
-        fx.effect.set_tempo(bpm);
-    }
+    guard((), || {
+        if let Some(fx) = unsafe { fx.as_mut() } {
+            fx.effect.set_tempo(bpm);
+        }
+    })
 }
 
 /// Processes `frames` frames in place. Never allocates, locks or waits.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gill_fx_process(fx: *mut GillFx, left: *mut c_float, right: *mut c_float, frames: c_int) {
-    let (Some(fx), false, false) = (unsafe { fx.as_mut() }, left.is_null(), right.is_null()) else {
-        return;
-    };
+    guard((), || {
+        let (Some(fx), false, false) = (unsafe { fx.as_mut() }, left.is_null(), right.is_null()) else {
+            return;
+        };
 
-    let frames = frames.max(0) as usize;
-    let (l, r) = unsafe { (std::slice::from_raw_parts_mut(left, frames), std::slice::from_raw_parts_mut(right, frames)) };
-    fx.effect.process(l, r);
+        let frames = frames.max(0) as usize;
+        let (l, r) = unsafe { (std::slice::from_raw_parts_mut(left, frames), std::slice::from_raw_parts_mut(right, frames)) };
+        fx.effect.process(l, r);
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -271,14 +289,16 @@ pub unsafe extern "C" fn gill_convolver_builtin_envelope(
     out: *mut c_float,
     points: c_int,
 ) -> c_double {
-    let (_, left, right) = convolver::builtin_ir_samples(index.max(0) as usize, sample_rate);
+    guard(0.0, || {
+        let (_, left, right) = convolver::builtin_ir_samples(index.max(0) as usize, sample_rate);
 
-    if !out.is_null() && points > 0 {
-        let out = unsafe { std::slice::from_raw_parts_mut(out, points as usize) };
-        envelope(&left, &right, out);
-    }
+        if !out.is_null() && points > 0 {
+            let out = unsafe { std::slice::from_raw_parts_mut(out, points as usize) };
+            envelope(&left, &right, out);
+        }
 
-    left.len() as f64 / sample_rate
+        left.len() as f64 / sample_rate
+    })
 }
 
 /// Peak per bucket, normalised so the loudest is 1.
@@ -322,14 +342,16 @@ pub unsafe extern "C" fn gill_ir_sender_send(
     sample_rate: c_double,
     name: *const c_char,
 ) -> bool {
-    let (Some(sender), false, false) = (unsafe { sender.as_mut() }, left.is_null(), right.is_null()) else {
-        return false;
-    };
+    guard(false, || {
+        let (Some(sender), false, false) = (unsafe { sender.as_mut() }, left.is_null(), right.is_null()) else {
+            return false;
+        };
 
-    let frames = frames.max(0) as usize;
-    let (l, r) = unsafe { (std::slice::from_raw_parts(left, frames), std::slice::from_raw_parts(right, frames)) };
-    let name = if name.is_null() { "Custom".into() } else { unsafe { CStr::from_ptr(name) }.to_string_lossy().into_owned() };
-    sender.sender.send(Arc::new(PreparedIr::new(name, l, r, sample_rate)))
+        let frames = frames.max(0) as usize;
+        let (l, r) = unsafe { (std::slice::from_raw_parts(left, frames), std::slice::from_raw_parts(right, frames)) };
+        let name = if name.is_null() { "Custom".into() } else { unsafe { CStr::from_ptr(name) }.to_string_lossy().into_owned() };
+        sender.sender.send(Arc::new(PreparedIr::new(name, l, r, sample_rate)))
+    })
 }
 
 /// Frees impulse responses the convolver has finished with. Call it now and then (a UI timer).
@@ -433,6 +455,23 @@ mod tests {
             gill_fx_set_param(fx, (gill_dsp::eq::p::BELL2 + 2) as c_int, 6.0);
             gill_fx_set_param(fx, (gill_dsp::eq::p::BELL2 + 1) as c_int, 1000.0);
             assert!((gill_fx_response_db(fx, 1000.0) - 6.0).abs() < 0.3);
+            gill_fx_destroy(fx);
+        }
+    }
+
+    /// A plugin handing over an empty impulse response (an empty or unreadable file) gets silence,
+    /// not a crash that takes the host down.
+    #[test]
+    fn an_empty_impulse_response_doesnt_crash_the_host() {
+        let fx = gill_fx_create(Kind::Convolver as c_int);
+        let sender = unsafe { gill_convolver_take_sender(fx) };
+        let nothing: [f32; 0] = [];
+        assert!(unsafe { gill_ir_sender_send(sender, nothing.as_ptr(), nothing.as_ptr(), 0, 48_000.0, std::ptr::null()) });
+        let (mut l, mut r) = ([0.5f32; 300], [0.5f32; 300]);
+        unsafe { gill_fx_process(fx, l.as_mut_ptr(), r.as_mut_ptr(), 300) };
+        assert!(l.iter().chain(&r).all(|v| v.is_finite()));
+        unsafe {
+            gill_ir_sender_destroy(sender);
             gill_fx_destroy(fx);
         }
     }

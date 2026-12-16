@@ -698,7 +698,7 @@ impl GillApp {
                 }
                 ClipKind::Audio(sample) => {
                     // The waveform, one line per pixel.
-                    if let Some(overview) = self.overviews.get(&(std::sync::Arc::as_ptr(sample) as usize)) {
+                    if let Some(overview) = self.overview_of(sample) {
                         let frames = sample.frames().max(1) as f64;
                         let middle = body.center().y;
                         let half = body.height() * 0.5;

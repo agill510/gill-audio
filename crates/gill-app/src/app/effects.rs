@@ -184,6 +184,7 @@ impl GillApp {
             && sender.send(ir.clone())
         {
             effect.custom_ir = Some(crate::project::CustomIr { name, path, ir });
+            effect.missing_ir = None;
             effect.set(convolver::p::IMPULSE, convolver::CUSTOM as f32);
             self.send(Command::SetEffectParam { track, slot, index: convolver::p::IMPULSE, value: convolver::CUSTOM as f32 });
         }
@@ -224,7 +225,13 @@ fn effect_contents(ui: &mut egui::Ui, effect: &EffectUi, tempo: f64, tuner: [f32
                     actions.push(Action::LoadIr);
                 }
 
-                let text = effect.custom_ir.as_ref().map_or_else(|| "No custom space loaded".to_owned(), |c| format!("Custom: {}", c.name));
+                let text = match (&effect.custom_ir, &effect.missing_ir) {
+                    (Some(c), _) => format!("Custom: {}", c.name),
+                    (None, Some(missing)) => {
+                        format!("Missing: {}", missing.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()))
+                    }
+                    (None, None) => "No custom space loaded".to_owned(),
+                };
                 ui.label(egui::RichText::new(text).font(mono(10.5)).color(text_faint()));
             });
             ui.add_space(8.0);
@@ -260,6 +267,11 @@ fn tune_contents(ui: &mut egui::Ui, effect: &EffectUi, tuner: [f32; 4], actions:
     controls(ui, effect, &[p::RETUNE, p::TRANSITION, p::HUMANIZE, p::VIBRATO, p::FORMANT], actions);
     ui.add_space(6.0);
     controls(ui, effect, &[p::TRACKING, p::AMOUNT, p::MIX, p::TUNING], actions);
+    ui.add_space(10.0);
+    // Gill-Tune's engine is SnapTune's: its author is credited wherever it shows.
+    ui.label(
+        egui::RichText::new(theme::caption("Pitch engine: SnapTune by Nico Fernandez, AGPL-3.0")).font(mono(10.0)).color(text_faint()),
+    );
 }
 
 /// The note being tuned to, and how far the voice was from it (the needle) and is after tuning
