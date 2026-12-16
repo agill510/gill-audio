@@ -943,4 +943,3 @@ fn a_stolen_voice_fades_instead_of_clicking() {
     assert!(steepest < 0.05, "it fades smoothly: a drop of {steepest} in one frame");
     assert!(after[399].abs() < 1e-6, "and is gone after the fade");
 }
-

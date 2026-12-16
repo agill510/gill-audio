@@ -148,6 +148,8 @@ pub struct GillApp {
     loaded_rx: Receiver<Loaded>,
     loading: usize,
     message: Option<(String, Instant)>,
+    /// When the audio output stopped: when to try opening it again.
+    reconnect: Option<Instant>,
     cpu: f32,
     /// While the mouse is held on the step grid: whether steps it passes over are switched on or off.
     painting: Option<bool>,
@@ -221,6 +223,7 @@ impl GillApp {
             loaded_rx,
             loading: 0,
             message: None,
+            reconnect: None,
             cpu: 0.0,
             painting: None,
             playlist: playlist::PlaylistState::default(),
@@ -472,6 +475,14 @@ impl GillApp {
     }
 }
 
+/// How often to try opening the audio output again after it stopped (a device unplugged).
+const RECONNECT_EVERY: Duration = Duration::from_secs(2);
+
+/// Whether an output is really playing: opened without a problem and not failed since.
+fn output_works(output: &Output) -> bool {
+    output.problem.is_none() && !output.has_failed()
+}
+
 impl eframe::App for GillApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
@@ -479,9 +490,27 @@ impl eframe::App for GillApp {
         self.collect_effect_garbage();
         self.receive_loaded();
 
-        if self.output.has_failed() && self.output.problem.is_none() {
+        if self.output.has_failed() && self.reconnect.is_none() {
             self.output.problem = Some("the audio output stopped".into());
-            self.say("The audio output stopped. Restart Gill Audio to reconnect.".into());
+            self.reconnect = Some(Instant::now() + RECONNECT_EVERY);
+            self.say("The audio output stopped. Reconnecting…".into());
+        }
+
+        if let Some(at) = self.reconnect {
+            let now = Instant::now();
+
+            if now >= at {
+                self.reopen_output(&ctx, true);
+
+                if output_works(&self.output) {
+                    self.reconnect = None;
+                    self.say(format!("Audio output back: {}", self.output.description));
+                } else {
+                    self.reconnect = Some(now + RECONNECT_EVERY);
+                }
+            }
+
+            ctx.request_repaint_after(at.saturating_duration_since(now).max(Duration::from_millis(100)));
         }
 
         // Keyboard, as in FL Studio: Space plays and stops, L switches pattern/song, F5 the

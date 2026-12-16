@@ -104,7 +104,7 @@ impl GillApp {
         self.settings_window.open = open.then_some(tab);
 
         if reopen {
-            self.reopen_output(ctx);
+            self.reopen_output(ctx, false);
         }
     }
 
@@ -257,7 +257,8 @@ impl GillApp {
 
     /// Opens the output again with the chosen device and buffer, and has the new engine play the
     /// project. A new sample rate means loading the samples again at that rate.
-    fn reopen_output(&mut self, ctx: &egui::Context) {
+    /// Quiet: when reconnecting by itself, where a failed try isn't news.
+    pub(crate) fn reopen_output(&mut self, ctx: &egui::Context, quiet: bool) {
         let old_rate = self.output.handle.shared.sample_rate;
 
         if self.recording.is_some() {
@@ -268,7 +269,11 @@ impl GillApp {
         self.output = Output::open(self.settings.output_device.as_deref(), self.settings.buffer_size);
         let rate = self.output.handle.shared.sample_rate;
 
-        if let Some(problem) = self.output.problem.clone() {
+        if self.output.problem.is_none() {
+            self.reconnect = None;
+        }
+
+        if let Some(problem) = self.output.problem.clone().filter(|_| !quiet) {
             self.say(format!("No sound: {problem}"));
         }
 

@@ -269,7 +269,9 @@ fn tune_contents(ui: &mut egui::Ui, effect: &EffectUi, tuner: [f32; 4], actions:
     controls(ui, effect, &[p::TRACKING, p::AMOUNT, p::MIX, p::TUNING], actions);
     ui.add_space(10.0);
     // Gill-Tune's engine is SnapTune's: its author is credited wherever it shows.
-    ui.label(egui::RichText::new(theme::caption("Pitch engine: SnapTune by Nico Fernandez, AGPL-3.0")).font(mono(10.0)).color(text_faint()));
+    ui.label(
+        egui::RichText::new(theme::caption("Pitch engine: SnapTune by Nico Fernandez, AGPL-3.0")).font(mono(10.0)).color(text_faint()),
+    );
 }
 
 /// The note being tuned to, and how far the voice was from it (the needle) and is after tuning
