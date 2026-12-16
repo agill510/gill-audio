@@ -402,4 +402,20 @@ mod tests {
         assert!((lengths[0] as f64 / 48_000.0 - report.seconds).abs() < 1e-6);
         std::fs::remove_dir_all(dir).ok();
     }
+
+    /// MP3 only goes up to 48 kHz: from an output running faster (88.2, 96 kHz...) the encoder
+    /// converts it down itself, and the export still works.
+    #[test]
+    fn mp3_export_works_from_a_96k_output() {
+        let dir = std::env::temp_dir().join(format!("gill-export-96k-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mp3 = dir.join("song.mp3");
+        let mut job = job(Format::Mp3(320), mp3.clone());
+        job.sample_rate = 96_000;
+        job.length_frames = 4 * 48_000;
+        let report = export(job, Arc::new(Progress::default())).unwrap();
+        let decoded = gill_engine::load_sample(&mp3, 48_000).unwrap();
+        assert!((decoded.frames() as f64 / 48_000.0 - report.seconds).abs() < 0.1, "{} s", decoded.frames() as f64 / 48_000.0);
+        std::fs::remove_dir_all(dir).ok();
+    }
 }
