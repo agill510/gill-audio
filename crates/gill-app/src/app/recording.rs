@@ -222,6 +222,21 @@ fn next_take_path(folder: &Path, takes: &[PathBuf]) -> PathBuf {
 mod tests {
     use super::*;
 
+    /// Every take the app records is still one "Delete unused" can delete: beside a saved project
+    /// and in Music before it's saved, including after many takes.
+    #[test]
+    fn every_take_the_app_records_can_be_deleted() {
+        for folder in ["/Users/me/Music/My Beat/Recordings", "/Users/me/Music/Gill Audio/Recordings"] {
+            let mut takes = Vec::new();
+
+            for _ in 0..120 {
+                let take = next_take_path(Path::new(folder), &takes);
+                assert!(is_recorded_take(&take), "{}", take.display());
+                takes.push(take);
+            }
+        }
+    }
+
     /// A project lists its takes by path, so a shared .gill file could name any file. "Delete
     /// unused" must only ever reach takes Gill Audio recorded itself.
     #[test]
