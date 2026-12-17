@@ -6,8 +6,7 @@ name: Build
 # A build of main is also published as a GitHub Release, "build-<run number>". That's what the
 # app's Update button (Settings > Updates) downloads. The app never starts a build itself.
 #
-# Only on request, never on push: in a private repository GitHub counts each macOS minute as ten
-# of the 2,000 free minutes a month. Tests and lints run before each push instead, not here.
+# Only on request, never on push. Tests and lints run before each push instead, not here.
 
 on:
   workflow_dispatch:

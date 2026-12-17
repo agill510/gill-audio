@@ -8,9 +8,9 @@
 //!
 //! The app never starts a build; it only reads releases that already exist.
 //!
-//! A private repository needs a GitHub token to read its releases. It's kept in the macOS
-//! Keychain (never in a file or in the repository) and sent to GitHub only. A public repository
-//! needs none.
+//! The repository is public, so reading its releases needs no sign-in. Should it ever go private
+//! again, a GitHub token can be saved (Settings > Updates > GitHub token); it's kept in the macOS
+//! Keychain (never in a file or in the repository) and sent to GitHub only.
 //!
 //! The network work is done by `curl` (part of macOS) on a background thread, so the app needs no
 //! HTTP library and the UI never waits.
@@ -140,7 +140,7 @@ fn explain_status(status: u16, token: bool) -> String {
     match status {
         401 => "GitHub refused the token: it may have expired. Save a new one below.".into(),
         403 | 429 => "GitHub says to wait a little before asking again.".into(),
-        404 if !token => "No builds found. If the repository is private, save a GitHub token below.".into(),
+        404 if !token => "No builds published yet.".into(),
         404 => "No builds found: none published yet, or the token can't read the repository.".into(),
         _ => format!("GitHub answered with an error ({status})."),
     }

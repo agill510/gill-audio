@@ -107,36 +107,44 @@ impl GillApp {
         faint(ui, "Restarting asks to save your project first, then opens the new version.");
         ui.add_space(14.0);
 
-        label(ui, "GitHub token (only for a private repository)");
+        // Only needed if the repository is private: out of the way otherwise.
+        egui::CollapsingHeader::new(
+            egui::RichText::new(theme::caption("GitHub token (private repository only)")).font(mono(10.5)).color(text_dim()),
+        )
+        .default_open(self.updater.has_token)
+        .show(ui, |ui| {
+            if self.updater.has_token {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Saved in the Keychain").font(sans(13.0)).color(text()));
 
-        if self.updater.has_token {
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Saved in the Keychain").font(sans(13.0)).color(text()));
-
-                if ui.small_button("Remove").clicked() {
-                    update::forget_token();
-                    self.updater.has_token = false;
-                }
-            });
-        } else {
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.updater.token_field).password(true).hint_text("github_pat_…").desired_width(300.0),
-                );
-
-                if ui.add_enabled(!self.updater.token_field.trim().is_empty(), egui::Button::new("Save")).clicked() {
-                    match update::save_token(&self.updater.token_field) {
-                        Ok(()) => {
-                            self.updater.has_token = true;
-                            self.updater.token_field.clear();
-                            self.updater.check(&ctx, false);
-                        }
-                        Err(e) => self.say(format!("Couldn't save the token: {e}")),
+                    if ui.small_button("Remove").clicked() {
+                        update::forget_token();
+                        self.updater.has_token = false;
                     }
-                }
-            });
-        }
+                });
+            } else {
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.updater.token_field)
+                            .password(true)
+                            .hint_text("github_pat_…")
+                            .desired_width(300.0),
+                    );
 
-        faint(ui, "A fine-grained token with read access to the repository's Contents. Kept in the macOS Keychain only.");
+                    if ui.add_enabled(!self.updater.token_field.trim().is_empty(), egui::Button::new("Save")).clicked() {
+                        match update::save_token(&self.updater.token_field) {
+                            Ok(()) => {
+                                self.updater.has_token = true;
+                                self.updater.token_field.clear();
+                                self.updater.check(&ctx, false);
+                            }
+                            Err(e) => self.say(format!("Couldn't save the token: {e}")),
+                        }
+                    }
+                });
+            }
+
+            faint(ui, "A fine-grained token with read access to the repository's Contents. Kept in the macOS Keychain only.");
+        });
     }
 }
