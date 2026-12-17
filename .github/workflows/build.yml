@@ -1,14 +1,17 @@
 name: Build
 
-# Builds "Gill Audio.app" and the Gill plugins for macOS (Apple Silicon and Intel) when you ask for
-# it: Actions tab > Build > Run workflow. They are then downloads on that run's page (Artifacts).
+# Builds "Gill Audio.app" and the Gill plugins for macOS (Apple Silicon and Intel) on every push to
+# main (a merged pull request), or when you ask for it: Actions tab > Build > Run workflow. They are
+# then downloads on that run's page (Artifacts).
 #
 # A build of main is also published as a GitHub Release, "build-<run number>". That's what the
 # app's Update button (Settings > Updates) downloads. The app never starts a build itself.
 #
-# Only on request, never on push. Tests and lints run before each push instead, not here.
+# The repository is public, so these macOS minutes are free.
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
 
 concurrency:
