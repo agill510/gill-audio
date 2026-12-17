@@ -21,6 +21,8 @@ pub(super) enum Pending {
     New,
     Open,
     Quit,
+    /// Restart into the downloaded update.
+    Update,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -103,6 +105,13 @@ impl GillApp {
                 self.files.quitting = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
+            Pending::Update => match self.updater.launch_swap() {
+                Ok(()) => {
+                    self.files.quitting = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                Err(e) => self.say(format!("Couldn't update: {e}")),
+            },
         }
     }
 

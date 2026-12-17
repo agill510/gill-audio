@@ -9,6 +9,7 @@ mod record;
 mod render;
 mod settings;
 mod theme;
+mod update;
 mod widgets;
 
 /// The icon while the app runs. On a Mac the app bundle's icon is the one to show, so none is

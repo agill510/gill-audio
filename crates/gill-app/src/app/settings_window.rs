@@ -1,4 +1,4 @@
-//! Settings > Audio and Settings > Plugins.
+//! The Settings window: Audio, Plugins, Folders, History and Updates.
 
 use std::path::Path;
 
@@ -18,6 +18,7 @@ pub(super) enum Tab {
     Plugins,
     Folders,
     History,
+    Updates,
 }
 
 #[derive(Default)]
@@ -90,6 +91,10 @@ impl GillApp {
                     if crate::widgets::chip(ui, "HISTORY", tab == Tab::History).clicked() {
                         tab = Tab::History;
                     }
+
+                    if crate::widgets::chip(ui, "UPDATES", tab == Tab::Updates).clicked() {
+                        tab = Tab::Updates;
+                    }
                 });
                 ui.add_space(16.0);
 
@@ -98,6 +103,7 @@ impl GillApp {
                     Tab::Plugins => self.plugin_settings(ui),
                     Tab::Folders => self.folder_settings(ui),
                     Tab::History => self.history_settings(ui),
+                    Tab::Updates => self.update_settings(ui),
                 }
             });
 

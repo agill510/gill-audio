@@ -12,6 +12,7 @@ mod presets;
 mod rack;
 mod recording;
 mod settings_window;
+mod updates;
 mod visualizer;
 
 use std::collections::HashMap;
@@ -190,6 +191,7 @@ pub struct GillApp {
     title: Option<String>,
     recording: Option<recording::Recording>,
     settings_window: settings_window::SettingsWindow,
+    updater: crate::update::Updater,
     ctx: egui::Context,
 }
 
@@ -249,6 +251,7 @@ impl GillApp {
             title: None,
             recording: None,
             settings_window: settings_window::SettingsWindow::default(),
+            updater: crate::update::Updater::new(),
             ctx: cc.egui_ctx.clone(),
             settings,
         };
@@ -275,6 +278,11 @@ impl GillApp {
 
         app.playlist.track_height = app.settings.track_height.clamp(*playlist::TRACK_HEIGHTS.start(), *playlist::TRACK_HEIGHTS.end());
         app.start_history("New project");
+
+        // Looks for a newer build at launch (quietly: offline is no news).
+        if crate::update::Updater::supported().is_some() {
+            app.updater.check(&cc.egui_ctx, true);
+        }
 
         app
     }
@@ -642,6 +650,7 @@ impl eframe::App for GillApp {
         self.browser_drag(&ctx);
         self.export_window(&ctx);
         self.settings_window(&ctx);
+        self.keep_updater();
         self.keep_recording();
         self.unsaved_dialog(&ctx);
         self.preset_name_dialog(&ctx);
@@ -1115,6 +1124,12 @@ impl GillApp {
                 if ui.button("History…").clicked() {
                     self.open_settings(settings_window::Tab::History);
                 }
+
+                ui.separator();
+
+                if ui.button("Updates…").clicked() {
+                    self.open_settings(settings_window::Tab::Updates);
+                }
             });
 
             ui.menu_button("View", |ui| {
@@ -1144,6 +1159,8 @@ impl GillApp {
                     self.windows.generation += 1;
                 }
             });
+
+            self.update_button(ui);
         });
     }
 }

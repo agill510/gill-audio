@@ -1,15 +1,20 @@
 name: Build
 
-# Builds "Gill Audio.app" and the Gill plugins for macOS (Apple Silicon and Intel) when you ask for
-# it: Actions tab > Build > Run workflow. They are then downloads on that run's page (Artifacts).
+# Builds "Gill Audio.app" and the Gill plugins for macOS (Apple Silicon and Intel) on every push to
+# main (a merged pull request), or when you ask for it: Actions tab > Build > Run workflow. They are
+# then downloads on that run's page (Artifacts).
 #
 # The actions are pinned by commit (the version is in the comment), so a moved tag can't change
 # what runs here.
 #
-# Only on request, never on push: in a private repository GitHub counts each macOS minute as ten
-# of the 2,000 free minutes a month. Tests and lints run before each push instead, not here.
+# A build of main is also published as a GitHub Release, "build-<run number>". That's what the
+# app's Update button (Settings > Updates) downloads. The app never starts a build itself.
+#
+# The repository is public, so these macOS minutes are free.
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
 
 # Read the code, nothing more: the jobs only build and upload downloads.
@@ -24,6 +29,8 @@ jobs:
   macos:
     runs-on: macos-latest
     timeout-minutes: 20
+    permissions:
+      contents: write
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -38,6 +45,9 @@ jobs:
 
       - name: Build the app (universal)
         run: scripts/make-macos-app.sh --universal
+        env:
+          # The app's build number: the updater offers any published build with a larger one.
+          GILL_BUILD: ${{ github.run_number }}
 
       - name: Package
         run: |
@@ -48,6 +58,15 @@ jobs:
         with:
           name: Gill-Audio-macOS
           path: dist/Gill-Audio-macOS.zip
+
+      - name: Publish for the Update button
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git log -1 --format='%s' > dist/notes.txt
+          gh release create "build-${{ github.run_number }}" dist/Gill-Audio-macOS.zip \
+            --target "$GITHUB_SHA" --title "Gill Audio build ${{ github.run_number }}" --notes-file dist/notes.txt --latest
 
   plugins-macos:
     # The Gill effect plugins (VST3 and AU, Apple Silicon and Intel): built, loaded in a host,
