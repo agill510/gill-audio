@@ -410,9 +410,19 @@ impl GillApp {
         }
     }
 
+    /// The project's recorded takes that aren't on the playlist and can be deleted.
+    fn unused_takes(&self) -> Vec<PathBuf> {
+        self.project
+            .takes
+            .iter()
+            .filter(|t| super::recording::is_recorded_take(t) && !self.project.uses(t) && t.exists())
+            .cloned()
+            .collect()
+    }
+
     /// The bottom of the sidebar: the takes recorded in this project.
     fn recordings_list(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        let unused: Vec<PathBuf> = self.project.takes.iter().filter(|t| !self.project.uses(t) && t.exists()).cloned().collect();
+        let unused: Vec<PathBuf> = self.unused_takes();
 
         ui.horizontal(|ui| {
             ui.label(
@@ -516,7 +526,7 @@ impl GillApp {
             Action::Refresh => self.browser.listings.clear(),
             Action::GoBackTo(index) => self.go_to_history(index),
             Action::DeleteUnusedTakes => {
-                let unused: Vec<PathBuf> = self.project.takes.iter().filter(|t| !self.project.uses(t) && t.exists()).cloned().collect();
+                let unused: Vec<PathBuf> = self.unused_takes();
                 self.browser.confirm_delete = Some(unused);
             }
         }

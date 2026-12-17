@@ -345,16 +345,16 @@ impl ProjectFile {
                     (_, Some(audio)) => {
                         let original = sample(audio);
 
-                        match &c.edit {
+                        match c.edit.as_ref().map(crate::project::ClipSettings::clamped) {
                             // The clip's settings make its audio again (here: projects are opened off
                             // the UI thread, and going back in the History is rare enough).
-                            Some(settings) if *settings != crate::project::ClipSettings::default() => {
-                                let made = loaded.clips.iter().find(|p| Arc::ptr_eq(&p.original, &original) && p.settings == *settings);
+                            Some(settings) if settings != crate::project::ClipSettings::default() => {
+                                let made = loaded.clips.iter().find(|p| Arc::ptr_eq(&p.original, &original) && p.settings == settings);
                                 let processed = match made {
                                     Some(made) => made.sample.clone(),
-                                    None => Arc::new(crate::project::process_clip(&original, settings, sample_rate)),
+                                    None => Arc::new(crate::project::process_clip(&original, &settings, sample_rate)),
                                 };
-                                (ClipKind::Audio(processed), Some(crate::project::ClipEdit { original, settings: settings.clone() }))
+                                (ClipKind::Audio(processed), Some(crate::project::ClipEdit { original, settings }))
                             }
                             _ => (ClipKind::Audio(original), None),
                         }
@@ -533,6 +533,29 @@ mod tests {
         let back = file.into_project(&loaded, Path::new("/"), 48_000.0);
         let ClipKind::Audio(reused) = &back.clips[0].kind else { panic!("an audio clip") };
         assert!(Arc::ptr_eq(reused, &processed));
+    }
+
+    /// A .gill file from someone else can hold any numbers. A clip pitched down 1000 semitones
+    /// asked for more audio than fits in memory and crashed the app on open.
+    #[test]
+    fn a_project_with_impossible_clip_settings_still_opens() {
+        let file: ProjectFile = serde_json::from_str(
+            r#"{ "version": 1, "tempo": 140, "channels": [], "patterns": [], "tracks": [], "mixer": [], "sends": [],
+                 "clips": [{ "track": 0, "start": 0, "length": 96, "offset": 0, "audio": { "path": "/music/vox.wav" },
+                   "edit": { "gain_db": 1e30, "pan": 0, "semitones": -1000, "cents": 5, "stretch_mode": true,
+                             "stretch": 1e9, "reverse": false, "normalize": false, "fade_in_ms": -5, "fade_out_ms": 1e12 } }] }"#,
+        )
+        .unwrap();
+        let original = Arc::new(SampleData::from_channels("vox", vec![0.1; 480], vec![0.1; 480]));
+        let mut loaded = Loaded::default();
+        loaded.samples.insert(PathBuf::from("/music/vox.wav"), original);
+
+        let project = file.into_project(&loaded, Path::new("/"), 48_000.0);
+        let ClipKind::Audio(audio) = &project.clips[0].kind else { panic!("an audio clip") };
+        assert!(audio.frames() < 480 * 8, "kept to the clip window's ranges");
+        assert!(audio.left.iter().chain(&audio.right).all(|v| v.is_finite()));
+        let settings = &project.clips[0].edit.as_ref().unwrap().settings;
+        assert_eq!((settings.semitones, settings.cents, settings.gain_db), (-12, 5, 12.0));
     }
 
     #[test]

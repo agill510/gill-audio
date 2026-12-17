@@ -88,6 +88,25 @@ impl Default for ClipSettings {
     }
 }
 
+impl ClipSettings {
+    /// The settings kept to what the clip window offers. A project file can say anything: a pitch
+    /// of -1000 semitones would ask for more audio than any Mac has memory for, and crash on open.
+    pub fn clamped(&self) -> Self {
+        let finite = |v: f32, default: f32| if v.is_finite() { v } else { default };
+
+        Self {
+            gain_db: finite(self.gain_db, 0.0).clamp(-24.0, 12.0),
+            pan: finite(self.pan, 0.0).clamp(-1.0, 1.0),
+            semitones: self.semitones.clamp(-12, 12),
+            cents: self.cents.clamp(-100, 100),
+            stretch: finite(self.stretch, 1.0).clamp(0.5, 2.0),
+            fade_in_ms: finite(self.fade_in_ms, 0.0).clamp(0.0, 2000.0),
+            fade_out_ms: finite(self.fade_out_ms, 0.0).clamp(0.0, 2000.0),
+            ..self.clone()
+        }
+    }
+}
+
 /// An audio clip with settings of its own: the original audio, and the settings.
 #[derive(Clone)]
 pub struct ClipEdit {
@@ -99,6 +118,8 @@ pub struct ClipEdit {
 /// file (a project saves the file, and the settings).
 pub fn process_clip(original: &SampleData, s: &ClipSettings, sample_rate: f64) -> SampleData {
     use gill_engine::gill_dsp::stretch;
+
+    let s = &s.clamped();
 
     let ratio = 2f64.powf((s.semitones as f64 + s.cents as f64 / 100.0) / 12.0);
     let (mut left, mut right) = if s.stretch_mode {
