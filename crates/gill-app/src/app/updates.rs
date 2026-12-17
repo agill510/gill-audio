@@ -25,8 +25,10 @@ impl GillApp {
         };
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let button = egui::Button::new(egui::RichText::new(format!("\u{2191} {label}")).font(sans_semibold(12.5)).color(background()))
+            ui.add_space(8.0);
+            let button = egui::Button::new(egui::RichText::new(format!("\u{2191} {label}")).font(sans_semibold(11.5)).color(background()))
                 .fill(accent())
+                .small()
                 .corner_radius(egui::CornerRadius::same(4));
 
             if ui.add(button).clicked() {
