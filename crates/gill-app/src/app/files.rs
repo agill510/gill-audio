@@ -148,7 +148,9 @@ impl GillApp {
     /// at a new sample rate, so its unsaved changes stay unsaved.
     pub(super) fn receive_project(&mut self, path: Option<PathBuf>, file: ProjectFile, loaded: project_file::Loaded, reopened: bool) {
         let dir = path.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf).unwrap_or_else(|| "/".into());
-        let tempo = file.tempo;
+        // A file can say any tempo; the engine plays 20 to 999 BPM.
+        let tempo =
+            if file.tempo.is_finite() { file.tempo.clamp(gill_engine::engine::MIN_TEMPO, gill_engine::engine::MAX_TEMPO) } else { 140.0 };
         let project = file.into_project(&loaded, &dir, self.sample_rate());
         let saved = std::mem::take(&mut self.files.saved);
         self.load_project(project, tempo, path);

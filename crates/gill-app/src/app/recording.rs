@@ -198,8 +198,47 @@ impl GillApp {
     }
 }
 
+/// Whether `path` is a take this app recorded ("Take 3.wav" in a "Recordings" folder). Only those
+/// can be deleted as unused: a project file lists its takes by path, and one shared by someone
+/// else could otherwise list any file on the Mac.
+pub(super) fn is_recorded_take(path: &Path) -> bool {
+    let in_recordings = path.parent().and_then(Path::file_name).is_some_and(|f| f == "Recordings");
+    let named_like_a_take = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.strip_prefix("Take "))
+        .and_then(|n| n.strip_suffix(".wav"))
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    in_recordings && named_like_a_take
+}
+
 /// "Take 1.wav", "Take 2.wav"… the first that isn't taken: on disk, or by a take still being
 /// written (a quick second take mustn't get the same name and overwrite it).
 fn next_take_path(folder: &Path, takes: &[PathBuf]) -> PathBuf {
     (1..).map(|n| folder.join(format!("Take {n}.wav"))).find(|p| !p.exists() && !takes.contains(p)).expect("some take number is free")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A project lists its takes by path, so a shared .gill file could name any file. "Delete
+    /// unused" must only ever reach takes Gill Audio recorded itself.
+    #[test]
+    fn only_recorded_takes_can_be_deleted() {
+        assert!(is_recorded_take(Path::new("/Users/me/Music/Beat/Recordings/Take 3.wav")));
+        assert!(is_recorded_take(Path::new("/Users/me/Music/Gill Audio/Recordings/Take 12.wav")));
+
+        for path in [
+            "/Users/me/Documents/taxes.pdf",
+            "/Users/me/Music/Beat/Recordings/vocals.wav",
+            "/Users/me/Music/Beat/Take 3.wav",
+            "/Users/me/Music/Beat/Recordings/Take .wav",
+            "/Users/me/Music/Beat/Recordings/Take 3.wav.bak",
+            "/Users/me/Music/Beat/Recordings/Take ../../x.wav",
+            "/Users/me/Music/Beat/Recordings/Take 3.WAV.txt",
+        ] {
+            assert!(!is_recorded_take(Path::new(path)), "{path}");
+        }
+    }
 }

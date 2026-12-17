@@ -195,9 +195,14 @@ juce::String EffectProcessor::loadImpulseResponse (const juce::File& file, bool 
     if (reader == nullptr)
         return "Can't read " + file.getFileName() + " as audio.";
 
-    const int frames = (int) juce::jmin<juce::int64> (reader->lengthInSamples, (juce::int64) (10.0 * reader->sampleRate));
+    // A file's header can claim any sample rate and length: anything past 768 kHz isn't real audio,
+    // and taking it at its word could ask for more memory than there is (and take the DAW down).
+    if (! (reader->sampleRate > 0.0 && reader->sampleRate <= 768000.0))
+        return "Can't read " + file.getFileName() + " as audio.";
 
-    if (frames <= 0 || reader->sampleRate <= 0.0)
+    const int frames = (int) juce::jlimit<juce::int64> (0, (juce::int64) (10.0 * reader->sampleRate), reader->lengthInSamples);
+
+    if (frames <= 0)
         return file.getFileName() + " has no audio in it.";
     juce::AudioBuffer<float> audio (2, frames);
     reader->read (&audio, 0, frames, 0, true, true);

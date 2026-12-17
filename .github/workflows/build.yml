@@ -3,11 +3,18 @@ name: Build
 # Builds "Gill Audio.app" and the Gill plugins for macOS (Apple Silicon and Intel) when you ask for
 # it: Actions tab > Build > Run workflow. They are then downloads on that run's page (Artifacts).
 #
+# The actions are pinned by commit (the version is in the comment), so a moved tag can't change
+# what runs here.
+#
 # Only on request, never on push: in a private repository GitHub counts each macOS minute as ten
 # of the 2,000 free minutes a month. Tests and lints run before each push instead, not here.
 
 on:
   workflow_dispatch:
+
+# Read the code, nothing more: the jobs only build and upload downloads.
+permissions:
+  contents: read
 
 concurrency:
   group: build-${{ github.ref }}
@@ -19,13 +26,15 @@ jobs:
     timeout-minutes: 20
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Rust toolchains
         run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
 
       # Keeps compiled dependencies between runs, so later builds take a few minutes, not ten.
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Build the app (universal)
         run: scripts/make-macos-app.sh --universal
@@ -35,7 +44,7 @@ jobs:
           mkdir -p dist
           ditto -c -k --keepParent "target/Gill Audio.app" "dist/Gill-Audio-macOS.zip"
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Gill-Audio-macOS
           path: dist/Gill-Audio-macOS.zip
@@ -47,7 +56,9 @@ jobs:
     timeout-minutes: 45
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Rust toolchains
         run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
@@ -84,7 +95,7 @@ jobs:
           done
           cp -R dist/screenshots "$stage/"
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Gill-Plugins-macOS
           path: dist/Gill-Plugins-macOS
