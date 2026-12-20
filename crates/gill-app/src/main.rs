@@ -8,6 +8,7 @@ mod project_file;
 mod record;
 mod render;
 mod settings;
+mod stems;
 mod theme;
 mod update;
 mod widgets;

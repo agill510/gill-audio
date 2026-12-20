@@ -22,6 +22,8 @@ pub struct Settings {
     pub buffer_size: Option<u32>,
     /// Where projects were last opened or saved, for the file dialogs.
     pub last_folder: Option<PathBuf>,
+    /// Where stems were last imported from.
+    pub last_stems_folder: Option<PathBuf>,
     /// Open an effect's window when it's added to the mixer.
     pub open_effect_windows: bool,
     /// Where Save first looks (Settings > Folders); else where a project was last saved or opened.
@@ -46,6 +48,7 @@ impl Default for Settings {
             input_device: None,
             buffer_size: None,
             last_folder: None,
+            last_stems_folder: None,
             open_effect_windows: true,
             projects_folder: None,
             recent_playbacks: Vec::new(),

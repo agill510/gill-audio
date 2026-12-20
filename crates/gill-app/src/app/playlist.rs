@@ -18,6 +18,8 @@ use crate::widgets::elide;
 pub const TRACK_HEIGHT: f32 = 46.0;
 pub const TRACK_HEIGHTS: std::ops::RangeInclusive<f32> = 24.0..=120.0;
 const HEADER_WIDTH: f32 = 150.0;
+/// Room for the Wet/Dry switches when the project has stems.
+const STEM_SWITCH_WIDTH: f32 = 28.0;
 const RULER_HEIGHT: f32 = 26.0;
 const EDGE: f32 = 7.0;
 
@@ -150,7 +152,8 @@ impl GillApp {
 
         let area = ui.available_rect_before_wrap();
         ui.allocate_rect(area, Sense::hover());
-        let ruler = Rect::from_min_max(pos2(area.left() + HEADER_WIDTH, area.top()), pos2(area.right(), area.top() + RULER_HEIGHT));
+        let header_width = HEADER_WIDTH + if self.project.has_stems() { STEM_SWITCH_WIDTH } else { 0.0 };
+        let ruler = Rect::from_min_max(pos2(area.left() + header_width, area.top()), pos2(area.right(), area.top() + RULER_HEIGHT));
         let headers = Rect::from_min_max(pos2(area.left(), ruler.bottom()), pos2(ruler.left(), area.bottom()));
         let grid = Rect::from_min_max(ruler.left_bottom(), area.right_bottom());
         self.playlist.grid = grid;
@@ -165,8 +168,16 @@ impl GillApp {
         self.playlist_ruler_input(ui, ruler);
 
         // Waveform outlines for the audio clips, worked out before drawing.
-        let samples: Vec<_> =
-            self.project.clips.iter().filter_map(|c| if let ClipKind::Audio(s) = &c.kind { Some(s.clone()) } else { None }).collect();
+        let samples: Vec<_> = self
+            .project
+            .clips
+            .iter()
+            .filter_map(|c| match &c.kind {
+                ClipKind::Audio(s) => Some(s.clone()),
+                ClipKind::Stem(stem) => self.playing_stem(c.track, stem).cloned(),
+                ClipKind::Pattern(_) => None,
+            })
+            .collect();
 
         for sample in samples {
             self.overview(&sample);
@@ -239,6 +250,26 @@ impl GillApp {
                 })
                 .response
                 .on_hover_text("What clips snap to when you place, move or resize them (hold Alt to place freely)");
+
+            // Every stem track at once: Wet or Dry.
+            if self.project.has_stems() {
+                ui.add_space(14.0);
+                ui.label(egui::RichText::new(theme::caption("Stems")).font(mono(10.5)).color(text_faint()));
+                let stem_tracks: Vec<bool> = (0..self.project.tracks.len())
+                    .filter(|&t| self.project.track_stems(t).is_some())
+                    .map(|t| self.project.tracks[t].dry)
+                    .collect();
+
+                for (dry, label, tip) in
+                    [(false, "Wet", "Every stem track plays its Wet version"), (true, "Dry", "Every stem track plays its Dry version")]
+                {
+                    let on = stem_tracks.iter().all(|&d| d == dry);
+
+                    if crate::widgets::chip(ui, label, on).on_hover_text(tip).clicked() {
+                        self.switch_stems(None, dry);
+                    }
+                }
+            }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.track_height_handle(ui));
         });
@@ -383,6 +414,12 @@ impl GillApp {
                     self.show_window(View::Rack);
                 }
                 Some((i, ClipKind::Audio(_))) => self.open_clip_window(i),
+                // A stem: double-click switches its track between Wet and Dry.
+                Some((i, ClipKind::Stem(_))) => {
+                    let track = self.project.clips[i].track;
+                    let dry = self.project.tracks.get(track).is_some_and(|t| t.dry);
+                    self.switch_stems(Some(track), !dry);
+                }
                 None => {}
             }
 
@@ -402,11 +439,12 @@ impl GillApp {
                         Some(Drag::Move { clip: i, grab: tick - clip.start as f64, track_grab: track - clip.track as i64 });
                     let kind = clip.kind.clone();
 
-                    // Picking a clip makes it the brush; a pattern also opens in the rack.
-                    if let ClipKind::Pattern(pattern) = kind {
-                        self.select_pattern(pattern);
-                    } else {
-                        self.playlist.brush = Some(kind);
+                    // Picking a clip makes it the brush; a pattern also opens in the rack. (Stems
+                    // belong to their track: they aren't painted elsewhere.)
+                    match kind {
+                        ClipKind::Pattern(pattern) => self.select_pattern(pattern),
+                        ClipKind::Audio(_) => self.playlist.brush = Some(kind),
+                        ClipKind::Stem(_) => {}
                     }
                 }
                 None if track >= 0 && (track as usize) < self.playlist.rows_shown(self.project.tracks.len()) => {
@@ -660,7 +698,7 @@ impl GillApp {
 
             let muted = self.project.tracks.get(clip.track).is_some_and(|t| t.muted);
             let fade = |c: Color32| if muted { c.gamma_multiply(0.35) } else { c };
-            let audio = matches!(clip.kind, ClipKind::Audio(_));
+            let audio = matches!(clip.kind, ClipKind::Audio(_) | ClipKind::Stem(_));
             painter.rect_filled(rect, CornerRadius::same(4), fade(if audio { audio_fill() } else { pattern_fill() }));
             let body = Rect::from_min_max(pos2(rect.left(), rect.top() + 15.0), pos2(rect.right(), rect.bottom() - 3.0));
 
@@ -697,9 +735,37 @@ impl GillApp {
                         }
                     }
                 }
-                ClipKind::Audio(sample) => {
+                ClipKind::Audio(_) | ClipKind::Stem(_) => {
+                    let sample = match &clip.kind {
+                        ClipKind::Audio(sample) => Some(sample),
+                        ClipKind::Stem(stem) => self.playing_stem(clip.track, stem),
+                        ClipKind::Pattern(_) => None,
+                    };
+
+                    // A stem with no sound in it says so (it's not an error: the source was silent).
+                    let silent = matches!(clip.kind, ClipKind::Stem(_)) && self.project.tracks.get(clip.track).is_some_and(|t| t.silent);
+                    let note = if sample.is_none() {
+                        Some("Loading…")
+                    } else if silent {
+                        Some("Silent stem")
+                    } else {
+                        None
+                    };
+
+                    if let Some(note) = note {
+                        painter.text(
+                            pos2(rect.left().max(grid.left()) + 8.0, body.center().y),
+                            Align2::LEFT_CENTER,
+                            note,
+                            sans(11.5),
+                            text_faint(),
+                        );
+                    }
+
                     // The waveform, one line per pixel.
-                    if let Some(overview) = self.overview_of(sample) {
+                    if let Some(sample) = sample
+                        && let Some(overview) = self.overview_of(sample)
+                    {
                         let frames = sample.frames().max(1) as f64;
                         let middle = body.center().y;
                         let half = body.height() * 0.5;
@@ -732,7 +798,15 @@ impl GillApp {
             painter.rect_stroke(rect, CornerRadius::same(4), stroke, StrokeKind::Inside);
 
             if rect.width() > 34.0 {
-                let name = elide(&self.project.clip_name(&clip.kind), ((rect.width() - 12.0) / 6.5).max(3.0) as usize);
+                let mut name = self.project.clip_name(&clip.kind);
+
+                // A stem says which version is playing.
+                if let ClipKind::Stem(_) = &clip.kind {
+                    let dry = self.project.tracks.get(clip.track).is_some_and(|t| t.dry);
+                    name = format!("{name} · {}", if dry { "Dry" } else { "Wet" });
+                }
+
+                let name = elide(&name, ((rect.width() - 12.0) / 6.5).max(3.0) as usize);
                 painter.text(
                     pos2(rect.left().max(grid.left()) + 6.0, rect.top() + 8.0),
                     Align2::LEFT_CENTER,
@@ -803,7 +877,7 @@ impl GillApp {
                 continue;
             }
 
-            let row = Rect::from_min_size(pos2(headers.left(), top), vec2(HEADER_WIDTH - 10.0, height)).shrink2(vec2(0.0, 3.0));
+            let row = Rect::from_min_size(pos2(headers.left(), top), vec2(headers.width() - 10.0, height)).shrink2(vec2(0.0, 3.0));
             let inner = (row.height() - 6.0).min(26.0);
             let t = &self.project.tracks[track];
             painter.rect_filled(row, CornerRadius::same(RADIUS), panel());
@@ -841,12 +915,50 @@ impl GillApp {
                 });
             }
 
+            // A track of stems: its Wet/Dry switch, left of the mixer track.
+            let stems = self.project.track_stems(track);
+            let switch_width = if stems.is_some() { 26.0 } else { 0.0 };
+
+            if let Some(both) = stems {
+                let dry = self.project.tracks[track].dry;
+                let switch = Rect::from_min_max(
+                    pos2(row.right() - 36.0 - switch_width, row.center().y - inner.min(22.0) / 2.0),
+                    pos2(row.right() - 38.0, row.center().y + inner.min(22.0) / 2.0),
+                )
+                .intersect(headers);
+
+                if switch.is_positive() {
+                    let response = ui.interact(switch, ui.scope_id().with(("track-version", track)), Sense::click());
+                    let fill = if dry { raised() } else { accent_deep() };
+                    painter.rect_filled(switch, CornerRadius::same(4), if response.hovered() && both { line() } else { fill });
+                    painter.text(
+                        switch.center(),
+                        Align2::CENTER_CENTER,
+                        if dry { "D" } else { "W" },
+                        mono_bold(10.5),
+                        if dry { text() } else { accent_bright() },
+                    );
+
+                    if response.clicked() && both {
+                        self.switch_stems(Some(track), !dry);
+                    }
+
+                    response.on_hover_text(match (both, dry) {
+                        (true, false) => "Wet: with every FL Studio mixer effect · click for Dry",
+                        (true, true) => "Dry: with the mixer effects off · click for Wet",
+                        (false, false) => "Wet (this stem has no Dry version)",
+                        (false, true) => "Dry (this stem has no Wet version)",
+                    });
+                }
+            }
+
             // The name: hover and click to rename (where the whole row shows).
             let t = &self.project.tracks[track];
             let name_rect = Rect::from_min_max(
                 pos2(light.right() + 2.0, row.center().y - inner / 2.0),
-                pos2(row.right() - 36.0, row.center().y + inner / 2.0),
+                pos2(row.right() - 36.0 - switch_width, row.center().y + inner / 2.0),
             );
+
             let color = if t.muted { text_dim() } else { text() };
 
             if headers.contains_rect(row) {

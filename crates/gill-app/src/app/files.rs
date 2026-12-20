@@ -23,6 +23,8 @@ pub(super) enum Pending {
     Quit,
     /// Restart into the downloaded update.
     Update,
+    /// Import the stem projects chosen in the Import stems window.
+    ImportStems,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -41,6 +43,8 @@ pub(super) struct Files {
     pending: Option<Pending>,
     /// Allowed to close the window (the question has been answered).
     pub quitting: bool,
+    /// The name of a project not saved yet (stems imported: their project's), for the title and Save.
+    pub name_hint: Option<String>,
 }
 
 pub(super) struct ExportState {
@@ -66,7 +70,7 @@ impl Default for ExportState {
 
 impl Files {
     pub fn new(project: &Project, tempo: f64) -> Self {
-        Self { path: None, saved: snapshot(project, tempo, None), pending: None, quitting: false }
+        Self { path: None, saved: snapshot(project, tempo, None), pending: None, quitting: false, name_hint: None }
     }
 }
 
@@ -81,6 +85,14 @@ fn project_name(path: Option<&Path>) -> String {
 }
 
 impl GillApp {
+    /// The project's name: its file's, or for one not saved yet, the name it came with.
+    pub(super) fn project_title(&self) -> String {
+        match (&self.files.path, &self.files.name_hint) {
+            (None, Some(name)) => name.clone(),
+            (path, _) => project_name(path.as_deref()),
+        }
+    }
+
     fn has_unsaved_changes(&self) -> bool {
         snapshot(&self.project, self.tempo, self.files.path.as_deref()) != self.files.saved
     }
@@ -112,6 +124,7 @@ impl GillApp {
                 }
                 Err(e) => self.say(format!("Couldn't update: {e}")),
             },
+            Pending::ImportStems => self.start_stem_import(ctx),
         }
     }
 
@@ -141,13 +154,14 @@ impl GillApp {
         self.settings.last_folder = path.parent().map(Path::to_path_buf);
         let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
         let (samples, impulses) = file.files(&dir);
+        let stems = file.stem_files(&dir);
         let rate = self.output.handle.shared.sample_rate;
         let tx = self.loaded_tx.clone();
         let ctx = ctx.clone();
         self.loading += 1;
 
         std::thread::spawn(move || {
-            let loaded = project_file::load_files(&samples, &impulses, rate);
+            let loaded = project_file::load_files(&samples, &stems, &impulses, rate);
             let _ = tx.send(Loaded::Project { path: Some(path), file: Box::new(file), loaded: Box::new(loaded), reopened: false });
             ctx.request_repaint();
         });
@@ -174,16 +188,17 @@ impl GillApp {
                 loaded.missing.iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).collect();
             self.say(format!("Couldn't find {} file(s): {}", names.len(), names.join(", ")));
         } else {
-            self.say(format!("Opened {}.", project_name(self.files.path.as_deref())));
+            self.say(format!("Opened {}.", self.project_title()));
         }
     }
 
     /// Makes `project` the one being worked on, and has the engine play it from scratch.
-    fn load_project(&mut self, project: Project, tempo: f64, path: Option<PathBuf>) {
+    pub(super) fn load_project(&mut self, project: Project, tempo: f64, path: Option<PathBuf>) {
         self.install_project(project, tempo);
         self.project.keep_a_spare_track();
         self.files.saved = snapshot(&self.project, tempo, path.as_deref());
         self.files.path = path;
+        self.files.name_hint = None;
         self.update_title();
         self.start_history(if self.files.path.is_some() { "Opened the project" } else { "New project" });
     }
@@ -258,7 +273,7 @@ impl GillApp {
         let mut dialog = rfd::FileDialog::new()
             .add_filter("Gill Audio project", &[project_file::EXTENSION])
             .set_title("Save the project")
-            .set_file_name(format!("{}.{}", project_name(self.files.path.as_deref()), project_file::EXTENSION));
+            .set_file_name(format!("{}.{}", self.project_title(), project_file::EXTENSION));
 
         // Settings > Folders sets where projects go; else where one was last saved or opened.
         if let Some(folder) = self.settings.projects_folder.as_ref().or(self.settings.last_folder.as_ref()) {
@@ -292,7 +307,7 @@ impl GillApp {
                 self.settings.last_folder = Some(dir);
                 self.files.path = Some(path);
                 self.update_title();
-                self.say(format!("Saved {}.", project_name(self.files.path.as_deref())));
+                self.say(format!("Saved {}.", self.project_title()));
                 true
             }
             Err(e) => {
@@ -302,8 +317,8 @@ impl GillApp {
         }
     }
 
-    fn update_title(&mut self) {
-        self.title = Some(format!("{} — Gill Audio", project_name(self.files.path.as_deref())));
+    pub(super) fn update_title(&mut self) {
+        self.title = Some(format!("{} — Gill Audio", self.project_title()));
     }
 
     /// Cmd (Ctrl) + N, O, S, Shift+S and E.
@@ -349,7 +364,7 @@ impl GillApp {
             return;
         };
 
-        let name = project_name(self.files.path.as_deref());
+        let name = self.project_title();
         let mut answer = None;
 
         egui::Modal::new(egui::Id::unique("unsaved-changes")).show(ctx, |ui| {
@@ -431,11 +446,7 @@ impl GillApp {
             )
             .show(ctx, |ui| {
                 ui.set_width(380.0);
-                ui.label(
-                    egui::RichText::new(format!("Export “{}”", project_name(self.files.path.as_deref())))
-                        .font(sans_semibold(17.0))
-                        .color(text()),
-                );
+                ui.label(egui::RichText::new(format!("Export “{}”", self.project_title())).font(sans_semibold(17.0)).color(text()));
                 ui.add_space(14.0);
 
                 ui.label(egui::RichText::new(theme::caption("What")).font(mono(10.5)).color(text_dim()));
@@ -561,8 +572,14 @@ impl GillApp {
     }
 
     fn start_export(&mut self) {
+        // Stems still loading would export as silence.
+        if !self.project.stems_to_load().is_empty() {
+            self.export.last = Some(Err("some stems are still loading; try again in a moment".into()));
+            return;
+        }
+
         let format = self.export.format;
-        let name = project_name(self.files.path.as_deref());
+        let name = self.project_title();
         let start_folder =
             self.files.path.as_ref().and_then(|p| p.parent()).or(self.settings.last_folder.as_deref()).map(Path::to_path_buf);
 

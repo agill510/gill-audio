@@ -12,7 +12,9 @@ use gill_engine::gill_dsp::convolver::PreparedIr;
 use gill_engine::{EFFECT_SLOTS, MIXER_TRACKS, Routing, SampleData};
 use serde::{Deserialize, Serialize};
 
-use crate::project::{ChannelUi, ClipKind, ClipUi, CustomIr, EffectUi, PatternUi, Project, TrackUi, default_track_name};
+use crate::project::{
+    ChannelUi, ClipKind, ClipUi, CustomIr, EffectUi, PatternUi, Project, StemClip, StemSide, TrackUi, default_track_name,
+};
 
 pub const EXTENSION: &str = "gill";
 const VERSION: u32 = 1;
@@ -88,6 +90,18 @@ pub struct ClipFile {
     /// An audio clip's own settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edit: Option<crate::project::ClipSettings>,
+    /// A stem's two versions (its track says which plays).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stem: Option<StemClipFile>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct StemClipFile {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wet: Option<SampleRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dry: Option<SampleRef>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -95,6 +109,15 @@ pub struct TrackFile {
     pub name: String,
     pub muted: bool,
     pub route: usize,
+    /// Its stems play their Dry version.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub dry: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub silent: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Serialize, Deserialize)]
@@ -223,16 +246,28 @@ impl ProjectFile {
                     offset: c.offset,
                     pattern: match c.kind {
                         ClipKind::Pattern(i) => Some(i),
-                        ClipKind::Audio(_) => None,
+                        _ => None,
                     },
                     audio: match &c.kind {
                         ClipKind::Audio(sample) => Some(sample_ref(sample)),
-                        ClipKind::Pattern(_) => None,
+                        _ => None,
                     },
                     edit: c.edit.as_ref().map(|e| e.settings.clone()),
+                    stem: match &c.kind {
+                        ClipKind::Stem(stem) => Some(StemClipFile {
+                            name: stem.name.clone(),
+                            wet: stem.wet.as_ref().map(|s| SampleRef::new(&s.path, project_dir)),
+                            dry: stem.dry.as_ref().map(|s| SampleRef::new(&s.path, project_dir)),
+                        }),
+                        _ => None,
+                    },
                 })
                 .collect(),
-            tracks: project.tracks.iter().map(|t| TrackFile { name: t.name.clone(), muted: t.muted, route: t.route }).collect(),
+            tracks: project
+                .tracks
+                .iter()
+                .map(|t| TrackFile { name: t.name.clone(), muted: t.muted, route: t.route, dry: t.dry, silent: t.silent })
+                .collect(),
             mixer: project
                 .mixer
                 .iter()
@@ -272,6 +307,24 @@ impl ProjectFile {
         impulses.sort();
         impulses.dedup();
         (samples, impulses)
+    }
+
+    /// The stem files the project plays (each track's version), where they are now: the ones to
+    /// load on opening. The other versions are loaded when they're switched to.
+    pub fn stem_files(&self, project_dir: &Path) -> Vec<PathBuf> {
+        let mut files: Vec<PathBuf> = self
+            .clips
+            .iter()
+            .filter_map(|c| {
+                let stem = c.stem.as_ref()?;
+                let dry = self.tracks.get(c.track).is_some_and(|t| t.dry);
+                if dry { stem.dry.as_ref().or(stem.wet.as_ref()) } else { stem.wet.as_ref().or(stem.dry.as_ref()) }
+            })
+            .map(|r| r.resolve(project_dir))
+            .collect();
+        files.sort();
+        files.dedup();
+        files
     }
 
     /// The project, with its loaded samples. A missing sample becomes a moment of silence that
@@ -329,7 +382,13 @@ impl ProjectFile {
             project.tracks = self
                 .tracks
                 .iter()
-                .map(|t| TrackUi { name: t.name.clone(), muted: t.muted, route: t.route.min(MIXER_TRACKS - 1) })
+                .map(|t| TrackUi {
+                    name: t.name.clone(),
+                    muted: t.muted,
+                    route: t.route.min(MIXER_TRACKS - 1),
+                    dry: t.dry,
+                    silent: t.silent,
+                })
                 .collect();
         }
 
@@ -342,6 +401,21 @@ impl ProjectFile {
             .filter_map(|c| {
                 let (kind, edit) = match (c.pattern, &c.audio) {
                     (Some(i), _) if i < patterns => (ClipKind::Pattern(i), None),
+                    (_, _) if c.stem.is_some() => {
+                        let stem = c.stem.as_ref()?;
+                        // Loaded, or not yet (a version is loaded when it's played).
+                        let side = |r: &SampleRef| {
+                            let path = r.resolve(project_dir);
+                            StemSide { sample: loaded.samples.get(&path).cloned(), path }
+                        };
+                        let clip = StemClip { name: stem.name.clone(), wet: stem.wet.as_ref().map(side), dry: stem.dry.as_ref().map(side) };
+
+                        if clip.wet.is_none() && clip.dry.is_none() {
+                            return None;
+                        }
+
+                        (ClipKind::Stem(clip), None)
+                    }
                     (_, Some(audio)) => {
                         let original = sample(audio);
 
@@ -386,9 +460,18 @@ impl ProjectFile {
     }
 }
 
-/// Loads the project's samples and impulse responses at `sample_rate` (on a background thread).
-pub fn load_files(samples: &[PathBuf], impulses: &[PathBuf], sample_rate: u32) -> Loaded {
+/// Loads the project's samples, stems and impulse responses at `sample_rate` (on a background thread).
+pub fn load_files(samples: &[PathBuf], stems: &[PathBuf], impulses: &[PathBuf], sample_rate: u32) -> Loaded {
     let mut loaded = Loaded::default();
+
+    for path in stems {
+        match crate::stems::import::load_stem(path, sample_rate, &|| true) {
+            Ok(Some((sample, _))) => {
+                loaded.samples.insert(path.clone(), Arc::new(sample));
+            }
+            _ => loaded.missing.push(path.clone()),
+        }
+    }
 
     for path in samples {
         match gill_engine::load_sample(path, sample_rate) {

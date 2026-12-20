@@ -41,6 +41,8 @@ pub const MAX_BLOCK: usize = MAX_CHUNK;
 const FADE_SECONDS: f64 = 0.004;
 /// A channel's volume or pan glides to a new setting over this long while it is sounding.
 const RAMP_SECONDS: f64 = 0.002;
+/// Switching a stem between Wet and Dry (or muting its track) crossfades over this long.
+pub const STEM_CROSSFADE_SECONDS: f64 = 0.010;
 
 pub const MIN_TEMPO: f64 = 20.0;
 pub const MAX_TEMPO: f64 = 999.0;
@@ -340,11 +342,25 @@ struct Voice {
     delay: usize,
     /// Starts again from the top at its end (previews on loop).
     looped: bool,
+    /// A stem: `sample` is its Wet version and `alt` its Dry (either can be missing), and it
+    /// follows its track's version and mute (see [`ClipSource::Stem`]).
+    stem: bool,
+    alt: Option<Arc<SampleData>>,
+    /// How far a stem is between Wet (0) and Dry (1), gliding to its track's version.
+    mix: f32,
+    /// A stem's level: 1, or 0 while its track is muted, gliding between.
+    level: f32,
 }
 
 impl Voice {
     fn is_active(&self) -> bool {
-        self.sample.is_some()
+        self.sample.is_some() || self.alt.is_some()
+    }
+
+    /// Lets go of its samples, handing them back to be freed off the audio thread.
+    fn release(&mut self, garbage: &mut rtrb::Producer<Garbage>) {
+        retire(garbage, self.sample.take());
+        retire(garbage, self.alt.take());
     }
 }
 
@@ -381,6 +397,7 @@ pub struct Engine {
     voices_started: u64,
     fade_step: f32,
     ramp_frames: usize,
+    crossfade_step: f32,
 
     click_accent: Vec<f32>,
     click_normal: Vec<f32>,
@@ -434,6 +451,7 @@ pub fn new(sample_rate: u32) -> (EngineHandle, Engine) {
         voices_started: 0,
         fade_step: (1.0 / (FADE_SECONDS * rate).max(1.0)) as f32,
         ramp_frames: ((RAMP_SECONDS * rate) as usize).max(1),
+        crossfade_step: (1.0 / (STEM_CROSSFADE_SECONDS * rate).max(1.0)) as f32,
         click_accent: make_click(rate, 1760.0, 0.5),
         click_normal: make_click(rate, 1320.0, 0.32),
         click: None,
@@ -569,6 +587,7 @@ impl Engine {
                 Command::SetSong(song) => {
                     let old = std::mem::replace(&mut self.song, song);
                     retire_any(&mut self.garbage, Garbage::Song(old));
+                    self.follow_stems();
 
                     if let PlayMode::Pattern(index) = self.mode {
                         self.step %= self.song.pattern_length(index).max(1) as u64;
@@ -636,6 +655,7 @@ impl Engine {
                         track: usize::MAX,
                         delay: 0,
                         looped,
+                        ..Voice::default()
                     });
                 }
                 Command::StopPreview => self.stop_preview(),
@@ -775,7 +795,7 @@ impl Engine {
         self.click = None;
 
         for voice in &mut self.voices {
-            retire(&mut self.garbage, voice.sample.take());
+            voice.release(&mut self.garbage);
         }
 
         for channel in &mut self.channels {
@@ -804,7 +824,7 @@ impl Engine {
 
             // One that hasn't started yet just goes.
             if voice.delay > 0 {
-                retire(&mut self.garbage, voice.sample.take());
+                voice.release(&mut self.garbage);
             }
         }
     }
@@ -848,7 +868,7 @@ impl Engine {
                         voice.fading = true;
 
                         if voice.delay > 0 {
-                            retire(&mut self.garbage, voice.sample.take());
+                            voice.release(&mut self.garbage);
                         }
                     }
 
@@ -881,8 +901,13 @@ impl Engine {
 
                 let step = self.step;
 
-                for clip in song.clips.iter().filter(|c| c.overlaps_step(step) && !song.is_track_muted(c.track)) {
+                for clip in song.clips.iter().filter(|c| c.overlaps_step(step)) {
                     let (start, end) = (clip.start as i64, clip.end() as i64);
+                    let stem = matches!(clip.source, ClipSource::Stem { .. });
+
+                    if song.is_track_muted(clip.track) && !stem {
+                        continue;
+                    }
 
                     match &clip.source {
                         ClipSource::Pattern(index) => {
@@ -901,7 +926,19 @@ impl Engine {
                             let delay = delay_for(start);
                             self.start_audio(sample, clip.track, clip.offset as f64 * tick_frames, clip.length as f64 * tick_frames, delay);
                         }
-                        ClipSource::Audio(_) => {}
+                        ClipSource::Stem { wet, dry } if start >= from && start < to => {
+                            let delay = delay_for(start);
+                            self.start_stem(
+                                &song,
+                                wet,
+                                dry,
+                                clip.track,
+                                clip.offset as f64 * tick_frames,
+                                clip.length as f64 * tick_frames,
+                                delay,
+                            );
+                        }
+                        ClipSource::Audio(_) | ClipSource::Stem { .. } => {}
                     }
                 }
             }
@@ -932,16 +969,75 @@ impl Engine {
         let tick_frames = self.step_frames() / TICKS_PER_STEP as f64;
         let now = self.step * TICKS_PER_STEP;
 
-        for clip in song.clips.iter().filter(|c| c.start < now && c.end() > now && !song.is_track_muted(c.track)) {
-            if let ClipSource::Audio(sample) = &clip.source {
-                let into = (now - clip.start) as f64;
-                self.start_audio(
-                    sample,
-                    clip.track,
-                    (clip.offset as f64 + into) * tick_frames,
-                    (clip.length as f64 - into) * tick_frames,
-                    0,
-                );
+        for clip in song.clips.iter().filter(|c| c.start < now && c.end() > now) {
+            let into = (now - clip.start) as f64;
+            let (from, frames) = ((clip.offset as f64 + into) * tick_frames, (clip.length as f64 - into) * tick_frames);
+
+            match &clip.source {
+                ClipSource::Audio(sample) if !song.is_track_muted(clip.track) => self.start_audio(sample, clip.track, from, frames, 0),
+                ClipSource::Stem { wet, dry } => self.start_stem(&song, wet, dry, clip.track, from, frames, 0),
+                _ => {}
+            }
+        }
+    }
+
+    /// Starts a stem from `from_frame`, at its track's version and mute as they are now.
+    #[allow(clippy::too_many_arguments)]
+    fn start_stem(
+        &mut self,
+        song: &Song,
+        wet: &Option<Arc<SampleData>>,
+        dry: &Option<Arc<SampleData>>,
+        track: usize,
+        from_frame: f64,
+        frames: f64,
+        delay: usize,
+    ) {
+        let length = wet.iter().chain(dry).map(|s| s.frames()).max().unwrap_or(0);
+        // Whole frames, so both versions read the very same frame and stay sample-aligned.
+        let from = from_frame.round().max(0.0);
+
+        if (wet.is_some() || dry.is_some()) && from < length as f64 {
+            self.claim_voice(Voice {
+                sample: wet.clone(),
+                alt: dry.clone(),
+                stem: true,
+                mix: if song.is_track_dry(track) { 1.0 } else { 0.0 },
+                level: if song.is_track_muted(track) { 0.0 } else { 1.0 },
+                channel: PLAYLIST,
+                position: from,
+                rate: 1.0,
+                fade: 1.0,
+                remaining: Some(frames),
+                track,
+                delay,
+                ..Voice::default()
+            });
+        }
+    }
+
+    /// A new song came: stems playing pick up their clip's versions from it (one loaded since
+    /// they started, say), found by the version they already play.
+    fn follow_stems(&mut self) {
+        let Engine { voices, song, garbage, .. } = self;
+        let same = |a: &Option<Arc<SampleData>>, b: &Option<Arc<SampleData>>| matches!((a, b), (Some(a), Some(b)) if Arc::ptr_eq(a, b));
+
+        for voice in voices.iter_mut().filter(|v| v.stem && v.is_active()) {
+            let found = song.clips.iter().find_map(|c| match &c.source {
+                ClipSource::Stem { wet, dry } if same(wet, &voice.sample) || same(dry, &voice.alt) => Some((c.track, wet, dry)),
+                _ => None,
+            });
+
+            if let Some((track, wet, dry)) = found {
+                if !same(wet, &voice.sample) {
+                    retire(garbage, std::mem::replace(&mut voice.sample, wet.clone()));
+                }
+
+                if !same(dry, &voice.alt) {
+                    retire(garbage, std::mem::replace(&mut voice.alt, dry.clone()));
+                }
+
+                voice.track = track;
             }
         }
     }
@@ -960,6 +1056,7 @@ impl Engine {
                 track,
                 delay,
                 looped: false,
+                ..Voice::default()
             });
         }
     }
@@ -981,6 +1078,7 @@ impl Engine {
             track: 0,
             delay,
             looped: false,
+            ..Voice::default()
         });
     }
 
@@ -1003,8 +1101,8 @@ impl Engine {
 
         self.voices_started += 1;
         voice.started = self.voices_started;
-        let old = std::mem::replace(&mut self.voices[index], voice);
-        retire(&mut self.garbage, old.sample);
+        let mut old = std::mem::replace(&mut self.voices[index], voice);
+        old.release(&mut self.garbage);
     }
 
     fn render(&mut self, output: &mut [f32], channels: usize, frames: usize) {
@@ -1018,6 +1116,7 @@ impl Engine {
             shared,
             fade_step,
             ramp_frames,
+            crossfade_step,
             sample_rate,
             preview_paused,
             compensation,
@@ -1039,6 +1138,14 @@ impl Engine {
         let mut preview_at = u64::MAX;
 
         for voice in voices.iter_mut() {
+            if voice.stem {
+                if voice.is_active() && render_stem(voice, song, mixer, frames, *fade_step, *crossfade_step) {
+                    voice.release(garbage);
+                }
+
+                continue;
+            }
+
             let Some(sample) = voice.sample.as_ref() else {
                 continue;
             };
@@ -1120,7 +1227,7 @@ impl Engine {
             }
 
             if finished {
-                retire(garbage, voice.sample.take());
+                voice.release(garbage);
             }
         }
 
@@ -1247,6 +1354,60 @@ impl Engine {
             }
         }
     }
+}
+
+/// Plays a stem into its track's mixer track: its Wet and Dry versions read in step, mixed by its
+/// crossfade (only one is heard but for the moment of a switch), at its track's mute level.
+/// Returns whether it has finished.
+fn render_stem(voice: &mut Voice, song: &Song, mixer: &mut [MixerTrack], frames: usize, fade_step: f32, crossfade_step: f32) -> bool {
+    let (left, right) = mixer[song.track_route(voice.track).min(MIXER_TRACKS - 1)].input(frames);
+    let target_mix = if song.is_track_dry(voice.track) { 1.0 } else { 0.0 };
+    let target_level = if song.is_track_muted(voice.track) { 0.0 } else { 1.0 };
+    let glide = |value: &mut f32, target: f32| {
+        *value = if *value < target { (*value + crossfade_step).min(target) } else { (*value - crossfade_step).max(target) };
+    };
+    let wet = voice.sample.as_deref();
+    let dry = voice.alt.as_deref();
+    let length = wet.iter().chain(dry.iter()).map(|s| s.frames()).max().unwrap_or(0);
+    let read = |sample: Option<&SampleData>, i: usize| sample.filter(|s| i < s.frames()).map_or((0.0, 0.0), |s| (s.left[i], s.right[i]));
+
+    let wait = voice.delay.min(frames);
+    voice.delay -= wait;
+
+    for i in wait..frames {
+        let index = voice.position as usize;
+
+        if index >= length || voice.fade <= 0.0 {
+            return true;
+        }
+
+        glide(&mut voice.mix, target_mix);
+        glide(&mut voice.level, target_level);
+        let gain = voice.fade * voice.level;
+
+        if gain > 0.0 {
+            let (wl, wr) = if voice.mix < 1.0 { read(wet, index) } else { (0.0, 0.0) };
+            let (dl, dr) = if voice.mix > 0.0 { read(dry, index) } else { (0.0, 0.0) };
+            left[i] += (wl + (dl - wl) * voice.mix) * gain;
+            right[i] += (wr + (dr - wr) * voice.mix) * gain;
+        }
+
+        voice.position += 1.0;
+
+        if let Some(remaining) = voice.remaining.as_mut() {
+            *remaining -= 1.0;
+
+            if *remaining <= 0.0 {
+                voice.fading = true;
+            }
+        }
+
+        if voice.fading {
+            voice.fade -= fade_step;
+        }
+    }
+
+    false
 }
 
 fn store_peaks(meter: &[AtomicU32; 2], left: &[f32], right: &[f32]) {
