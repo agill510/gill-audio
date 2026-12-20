@@ -40,6 +40,14 @@ pub enum ClipSource {
     /// Index into [`Song::patterns`].
     Pattern(usize),
     Audio(Arc<SampleData>),
+    /// A stem with two versions, of which its track plays one (see [`Song::dry_tracks`]): Wet
+    /// (every mixer effect on) or Dry (all off). A version not loaded yet plays as silence.
+    /// Unlike other audio clips it keeps playing, silently, while its track is muted, so unmuting
+    /// or switching brings it in at once, in time.
+    Stem {
+        wet: Option<Arc<SampleData>>,
+        dry: Option<Arc<SampleData>>,
+    },
 }
 
 /// Something placed on the playlist. Times are in ticks ([`TICKS_PER_STEP`] to a sixteenth note).
@@ -71,11 +79,17 @@ pub struct Song {
     pub muted_tracks: Vec<bool>,
     /// The mixer track each playlist track's audio clips play through (missing: the master).
     pub track_routes: Vec<usize>,
+    /// Which version each track's stems play: Dry (true) or Wet (missing: Wet).
+    pub dry_tracks: Vec<bool>,
 }
 
 impl Song {
     pub fn is_track_muted(&self, track: usize) -> bool {
         self.muted_tracks.get(track).copied().unwrap_or(false)
+    }
+
+    pub fn is_track_dry(&self, track: usize) -> bool {
+        self.dry_tracks.get(track).copied().unwrap_or(false)
     }
 
     pub fn track_route(&self, track: usize) -> usize {

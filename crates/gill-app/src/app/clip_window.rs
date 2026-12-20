@@ -37,7 +37,7 @@ impl GillApp {
         match (&c.kind, &c.edit) {
             (_, Some(edit)) => Some((edit.original.clone(), edit.settings.clone())),
             (ClipKind::Audio(sample), None) => Some((sample.clone(), ClipSettings::default())),
-            (ClipKind::Pattern(_), None) => None,
+            (ClipKind::Pattern(_) | ClipKind::Stem(_), None) => None,
         }
     }
 

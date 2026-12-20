@@ -47,6 +47,38 @@ impl PatternUi {
 pub enum ClipKind {
     Pattern(usize),
     Audio(Arc<SampleData>),
+    /// A stem imported from FL Studio, with its Wet and Dry versions (its track picks one).
+    Stem(StemClip),
+}
+
+/// One version of a stem: its file, and its audio once loaded (a version is loaded when it's
+/// first played, so a big project needn't hold both in memory).
+#[derive(Clone)]
+pub struct StemSide {
+    pub path: PathBuf,
+    pub sample: Option<Arc<SampleData>>,
+}
+
+#[derive(Clone)]
+pub struct StemClip {
+    pub name: String,
+    pub wet: Option<StemSide>,
+    pub dry: Option<StemSide>,
+}
+
+impl StemClip {
+    pub fn side(&self, dry: bool) -> Option<&StemSide> {
+        if dry { self.dry.as_ref() } else { self.wet.as_ref() }
+    }
+
+    pub fn has_both(&self) -> bool {
+        self.wet.is_some() && self.dry.is_some()
+    }
+
+    /// The loaded audio of both versions.
+    pub fn samples(&self) -> impl Iterator<Item = &Arc<SampleData>> {
+        self.wet.iter().chain(&self.dry).filter_map(|s| s.sample.as_ref())
+    }
 }
 
 /// An audio clip's own settings (double-click the clip): its level, pitch and so on. The audio it
@@ -198,6 +230,10 @@ pub struct TrackUi {
     pub muted: bool,
     /// The mixer track its audio clips play through.
     pub route: usize,
+    /// Which version its stems play: Dry, or Wet.
+    pub dry: bool,
+    /// Its stem had no sound when it was exported (shown on the track; not an error).
+    pub silent: bool,
 }
 
 /// An effect in a mixer slot, as the UI keeps it: its settings (the audio thread has its own copy).
@@ -396,7 +432,13 @@ impl Project {
             return false;
         }
 
-        self.tracks.push(TrackUi { name: format!("Track {}", self.tracks.len() + 1), muted: false, route: MASTER });
+        self.tracks.push(TrackUi {
+            name: format!("Track {}", self.tracks.len() + 1),
+            muted: false,
+            route: MASTER,
+            dry: false,
+            silent: false,
+        });
         true
     }
 
@@ -482,22 +524,92 @@ impl Project {
                     source: match &c.kind {
                         ClipKind::Pattern(i) => ClipSource::Pattern(*i),
                         ClipKind::Audio(sample) => ClipSource::Audio(sample.clone()),
+                        ClipKind::Stem(stem) => ClipSource::Stem {
+                            wet: stem.wet.as_ref().and_then(|s| s.sample.clone()),
+                            dry: stem.dry.as_ref().and_then(|s| s.sample.clone()),
+                        },
                     },
                 })
                 .collect(),
             muted_tracks: self.tracks.iter().map(|t| t.muted).collect(),
             track_routes: self.tracks.iter().map(|t| t.route).collect(),
+            dry_tracks: self.tracks.iter().map(|t| t.dry).collect(),
         }
+    }
+
+    /// Whether any clip on the track is a stem, and whether every one there has both versions.
+    pub fn track_stems(&self, track: usize) -> Option<bool> {
+        let mut stems = self.clips.iter().filter(|c| c.track == track).filter_map(|c| match &c.kind {
+            ClipKind::Stem(stem) => Some(stem.has_both()),
+            _ => None,
+        });
+        let first = stems.next()?;
+        Some(stems.fold(first, |all, both| all && both))
+    }
+
+    pub fn has_stems(&self) -> bool {
+        self.clips.iter().any(|c| matches!(c.kind, ClipKind::Stem(_)))
+    }
+
+    /// Switches the track's stems to Dry or Wet, where they have that version. Returns whether it changed.
+    pub fn set_stem_version(&mut self, track: usize, dry: bool) -> bool {
+        let has = |stem: &StemClip| stem.side(dry).is_some();
+        let possible = self.clips.iter().filter(|c| c.track == track).any(|c| matches!(&c.kind, ClipKind::Stem(s) if has(s)));
+
+        match self.tracks.get_mut(track) {
+            Some(t) if possible && t.dry != dry => {
+                t.dry = dry;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The stem files the project plays but hasn't loaded yet (each track's version).
+    pub fn stems_to_load(&self) -> Vec<PathBuf> {
+        let mut paths: Vec<PathBuf> = self
+            .clips
+            .iter()
+            .filter_map(|c| match &c.kind {
+                ClipKind::Stem(stem) => {
+                    let dry = self.tracks.get(c.track).is_some_and(|t| t.dry);
+                    stem.side(dry).filter(|s| s.sample.is_none()).map(|s| s.path.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        paths.sort();
+        paths.dedup();
+        paths
+    }
+
+    /// Puts a loaded stem in every clip that uses its file. Returns whether any did.
+    pub fn fill_stem(&mut self, path: &std::path::Path, sample: &Arc<SampleData>) -> bool {
+        let mut filled = false;
+
+        for clip in &mut self.clips {
+            if let ClipKind::Stem(stem) = &mut clip.kind {
+                for side in [stem.wet.as_mut(), stem.dry.as_mut()].into_iter().flatten() {
+                    if side.path == path && side.sample.is_none() {
+                        side.sample = Some(sample.clone());
+                        filled = true;
+                    }
+                }
+            }
+        }
+
+        filled
     }
 
     /// The samples the project's audio comes from, as loaded from their files: the channels', and
     /// the clips' (for an edited clip, its original: the audio made from it carries the same path
     /// and must never stand in for the file).
     pub fn source_samples(&self) -> Vec<Arc<SampleData>> {
-        let clips = self.clips.iter().filter_map(|c| match (&c.kind, &c.edit) {
-            (_, Some(edit)) => Some(edit.original.clone()),
-            (ClipKind::Audio(s), None) => Some(s.clone()),
-            (ClipKind::Pattern(_), None) => None,
+        let clips = self.clips.iter().flat_map(|c| match (&c.kind, &c.edit) {
+            (_, Some(edit)) => vec![edit.original.clone()],
+            (ClipKind::Audio(s), None) => vec![s.clone()],
+            (ClipKind::Stem(stem), None) => stem.samples().cloned().collect(),
+            (ClipKind::Pattern(_), None) => vec![],
         });
         self.channels.iter().map(|c| c.sample.clone()).chain(clips).collect()
     }
@@ -505,17 +617,21 @@ impl Project {
     /// Whether a sample file is used anywhere: by a channel or a clip.
     pub fn uses(&self, path: &std::path::Path) -> bool {
         let is = |s: &SampleData| s.path.as_deref() == Some(path);
-        self.channels.iter().any(|c| is(&c.sample)) || self.clips.iter().any(|c| matches!(&c.kind, ClipKind::Audio(s) if is(s)))
+        let stem_uses = |stem: &StemClip| stem.wet.iter().chain(&stem.dry).any(|s| s.path == path);
+        self.channels.iter().any(|c| is(&c.sample))
+            || self.clips.iter().any(|c| match &c.kind {
+                ClipKind::Audio(s) => is(s),
+                ClipKind::Stem(stem) => stem_uses(stem),
+                ClipKind::Pattern(_) => false,
+            })
     }
 
     /// A clip's natural length in ticks: its pattern's, or as long as the sample lasts at `tempo`.
     pub fn natural_length(&self, kind: &ClipKind, tempo: f64, sample_rate: f64) -> u64 {
         match kind {
             ClipKind::Pattern(i) => self.patterns.get(*i).map_or(STEPS_PER_BAR, |p| p.length) as u64 * TICKS_PER_STEP,
-            ClipKind::Audio(sample) => {
-                let tick_frames = sample_rate * 60.0 / tempo / 4.0 / TICKS_PER_STEP as f64;
-                ((sample.frames() as f64 / tick_frames).ceil() as u64).max(1)
-            }
+            ClipKind::Audio(sample) => ticks_for(sample.frames(), tempo, sample_rate),
+            ClipKind::Stem(stem) => ticks_for(stem.samples().map(|s| s.frames()).max().unwrap_or(1), tempo, sample_rate),
         }
     }
 
@@ -523,7 +639,33 @@ impl Project {
         match kind {
             ClipKind::Pattern(i) => self.patterns.get(*i).map_or_else(|| "Pattern".into(), |p| p.name.clone()),
             ClipKind::Audio(sample) => sample.name.clone(),
+            ClipKind::Stem(stem) => stem.name.clone(),
         }
+    }
+}
+
+/// How many ticks `frames` last at `tempo` (rounded up: a clip holds all of them).
+pub fn ticks_for(frames: usize, tempo: f64, sample_rate: f64) -> u64 {
+    let tick_frames = sample_rate * 60.0 / tempo / 4.0 / TICKS_PER_STEP as f64;
+    ((frames as f64 / tick_frames).ceil() as u64).max(1)
+}
+
+/// Stems keep their place in time when the tempo changes (they're audio recorded at the old
+/// one): their clips' start, length and trim move with it, so nothing is cut or stretched.
+pub fn keep_stems_in_time(clips: &mut [ClipUi], old_tempo: f64, new_tempo: f64) {
+    let ratio = new_tempo / old_tempo;
+
+    if !ratio.is_finite() || ratio <= 0.0 || (ratio - 1.0).abs() < 1e-12 {
+        return;
+    }
+
+    let scale = |ticks: u64| (ticks as f64 * ratio).round() as u64;
+
+    for clip in clips.iter_mut().filter(|c| matches!(c.kind, ClipKind::Stem(_))) {
+        clip.start = scale(clip.start);
+        clip.offset = scale(clip.offset);
+        // Rounded up, so the end of the audio isn't cut by a tick.
+        clip.length = ((clip.length as f64 * ratio).ceil() as u64).max(1);
     }
 }
 

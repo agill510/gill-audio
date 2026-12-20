@@ -12,6 +12,7 @@ mod presets;
 mod rack;
 mod recording;
 mod settings_window;
+mod stems;
 mod updates;
 mod visualizer;
 
@@ -127,6 +128,11 @@ enum Loaded {
         ir: Arc<PreparedIr>,
         path: Option<PathBuf>,
     },
+    /// A stem version loaded to be played (and its waveform).
+    Stem {
+        path: PathBuf,
+        result: Result<(Arc<SampleData>, Arc<Vec<f32>>), String>,
+    },
     Failed {
         file: String,
         error: String,
@@ -192,6 +198,9 @@ pub struct GillApp {
     recording: Option<recording::Recording>,
     settings_window: settings_window::SettingsWindow,
     updater: crate::update::Updater,
+    stem_import: stems::StemImport,
+    /// Stem files being loaded (or that failed to), so they're asked for once.
+    stem_loads: std::collections::HashSet<PathBuf>,
     ctx: egui::Context,
 }
 
@@ -252,6 +261,8 @@ impl GillApp {
             recording: None,
             settings_window: settings_window::SettingsWindow::default(),
             updater: crate::update::Updater::new(),
+            stem_import: stems::StemImport::default(),
+            stem_loads: std::collections::HashSet::new(),
             ctx: cc.egui_ctx.clone(),
             settings,
         };
@@ -269,6 +280,11 @@ impl GillApp {
             .map(PathBuf::from)
             .filter(|p| p.is_file())
             .partition(|p| p.extension().is_some_and(|e| e == crate::project_file::EXTENSION));
+
+        // A folder given: stems to import (`gill-audio ~/Desktop/_STEMS`).
+        if let Some(folder) = std::env::args_os().skip(1).map(PathBuf::from).find(|p| p.is_dir()) {
+            app.scan_stems(folder, &cc.egui_ctx);
+        }
 
         if let Some(project) = projects.into_iter().next() {
             app.open_project(project, &cc.egui_ctx);
@@ -448,6 +464,7 @@ impl GillApp {
                     self.loading += 1;
                     self.receive_clip(clip, original, settings, sample);
                 }
+                Loaded::Stem { path, result } => self.receive_stem(path, result),
                 Loaded::Failed { file, error } => self.say(format!("Couldn't load {file}: {error}")),
             }
         }
@@ -459,21 +476,16 @@ impl GillApp {
             return known;
         }
 
+        let outline = Arc::new(make_overview(sample));
+        self.insert_overview(sample, outline.clone());
+        outline
+    }
+
+    /// Keeps a sample's outline (one made on a background thread, say).
+    fn insert_overview(&mut self, sample: &Arc<SampleData>, outline: Arc<Vec<f32>>) {
         // Outlines of samples no longer held anywhere go.
         self.overviews.retain(|_, (weak, _)| weak.strong_count() > 0);
-
-        const POINTS: usize = 2048;
-        let frames = sample.frames().max(1);
-        let outline: Arc<Vec<f32>> = Arc::new(
-            (0..POINTS)
-                .map(|k| {
-                    let (start, end) = (k * frames / POINTS, ((k + 1) * frames / POINTS).max(k * frames / POINTS + 1).min(frames));
-                    (start..end).map(|i| sample.left[i].abs().max(sample.right[i].abs())).fold(0.0f32, f32::max).min(1.0)
-                })
-                .collect(),
-        );
-        self.overviews.insert(Arc::as_ptr(sample) as usize, (Arc::downgrade(sample), outline.clone()));
-        outline
+        self.overviews.insert(Arc::as_ptr(sample) as usize, (Arc::downgrade(sample), outline));
     }
 
     /// The outline already worked out for this very sample, if any.
@@ -481,6 +493,23 @@ impl GillApp {
         let (weak, outline) = self.overviews.get(&(Arc::as_ptr(sample) as usize))?;
         weak.upgrade().is_some_and(|s| Arc::ptr_eq(&s, sample)).then(|| outline.clone())
     }
+}
+
+/// The outline of a sample's waveform: 2048 peaks, 0..1.
+fn make_overview(sample: &SampleData) -> Vec<f32> {
+    const POINTS: usize = 2048;
+    let frames = sample.frames().max(1);
+
+    if sample.frames() == 0 {
+        return vec![0.0; POINTS];
+    }
+
+    (0..POINTS)
+        .map(|k| {
+            let (start, end) = (k * frames / POINTS, ((k + 1) * frames / POINTS).max(k * frames / POINTS + 1).min(frames));
+            (start..end).map(|i| sample.left[i].abs().max(sample.right[i].abs())).fold(0.0f32, f32::max).min(1.0)
+        })
+        .collect()
 }
 
 /// How often to try opening the audio output again after it stopped (a device unplugged).
@@ -573,6 +602,13 @@ impl eframe::App for GillApp {
             )
         });
 
+        // A folder dropped anywhere: stems to import.
+        let (folders, dropped): (Vec<PathBuf>, Vec<PathBuf>) = dropped.into_iter().partition(|p| p.is_dir());
+
+        if let Some(folder) = folders.into_iter().next() {
+            self.scan_stems(folder, &ctx);
+        }
+
         if !dropped.is_empty() {
             // Onto the playlist only where it's the window on top.
             let on_playlist = drop_point
@@ -649,6 +685,8 @@ impl eframe::App for GillApp {
         self.module_windows(&ctx, desk);
         self.browser_drag(&ctx);
         self.export_window(&ctx);
+        self.stem_import_window(&ctx);
+        self.keep_stems_loaded(&ctx);
         self.settings_window(&ctx);
         self.keep_updater();
         self.keep_recording();
@@ -771,6 +809,12 @@ impl GillApp {
             }
 
             if (tempo - self.tempo).abs() > 1e-9 {
+                // Stems stay where they are in time: a new tempo never cuts or stretches them.
+                if self.project.has_stems() {
+                    crate::project::keep_stems_in_time(&mut self.project.clips, self.tempo, tempo);
+                    self.song_dirty = true;
+                }
+
                 self.tempo = tempo;
                 self.send(Command::SetTempo(tempo));
             }
@@ -1084,6 +1128,10 @@ impl GillApp {
 
                 if ui.add(egui::Button::new("Export…").shortcut_text(format!("{command}E"))).clicked() {
                     self.open_export();
+                }
+
+                if ui.button("Import stems…").on_hover_text("Stem folders exported from FL Studio (Wet and Dry)").clicked() {
+                    self.choose_stems_folder(&ctx);
                 }
 
                 ui.separator();

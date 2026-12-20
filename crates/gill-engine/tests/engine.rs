@@ -943,3 +943,136 @@ fn a_stolen_voice_fades_instead_of_clicking() {
     assert!(steepest < 0.05, "it fades smoothly: a drop of {steepest} in one frame");
     assert!(after[399].abs() < 1e-6, "and is gone after the fade");
 }
+
+// ---------------------------------------------------------------------------------------------
+// Stems: a Wet and a Dry version per track, one heard at a time.
+
+/// A stem pair that tells its versions apart: Wet is +0.5 everywhere, Dry -0.25. Wet rings on
+/// longer than Dry (as reverb tails make it).
+fn stem_pair() -> (Arc<SampleData>, Arc<SampleData>) {
+    (
+        Arc::new(SampleData::from_channels("Track 01", vec![0.5; 120_000], vec![0.5; 120_000])),
+        Arc::new(SampleData::from_channels("Track 01", vec![-0.25; 90_000], vec![-0.25; 90_000])),
+    )
+}
+
+fn stem_song(wet: Option<Arc<SampleData>>, dry: Option<Arc<SampleData>>, dry_track: bool, muted: bool) -> Arc<Song> {
+    let clip = Clip { track: 0, start: 0, length: 40 * TICKS_PER_STEP, offset: 0, source: ClipSource::Stem { wet, dry } };
+    Arc::new(Song { clips: vec![clip], muted_tracks: vec![muted], dry_tracks: vec![dry_track], ..Song::default() })
+}
+
+fn play_song(handle: &mut EngineHandle, song: Arc<Song>) {
+    handle.send(Command::SetSong(song));
+    handle.send(Command::SetMode(PlayMode::Song));
+    handle.send(Command::Play);
+}
+
+#[test]
+fn a_stem_switches_between_wet_and_dry_in_place_with_a_short_crossfade() {
+    let (mut handle, mut engine) = setup(120.0);
+    let (wet, dry) = stem_pair();
+    play_song(&mut handle, stem_song(Some(wet.clone()), Some(dry.clone()), false, false));
+    let before = render(&mut engine, 30_000, 512);
+    assert!(before.iter().all(|v| (v - 0.5).abs() < 1e-6), "Wet from the first frame");
+    let step = handle.shared.step();
+
+    handle.send(Command::SetSong(stem_song(Some(wet), Some(dry), true, false)));
+    let after = render(&mut engine, 30_000, 512);
+    assert_eq!(handle.shared.step(), step + 5, "the playhead goes on as before");
+    let crossfade = (0.010 * RATE as f64) as usize;
+    // Only the two versions' blend: never both at full level (that would be 0.25).
+    assert!(after[..crossfade].iter().all(|v| *v <= 0.5 + 1e-6 && *v >= -0.25 - 1e-6));
+    assert!(after[..crossfade].windows(2).all(|w| w[1] <= w[0] + 1e-6), "glides from Wet to Dry without a jump");
+    assert!((after[crossfade / 2] - 0.125).abs() < 0.01, "halfway through the crossfade: {}", after[crossfade / 2]);
+    assert!(after[crossfade + 1..].iter().all(|v| (v + 0.25).abs() < 1e-6), "then Dry only");
+}
+
+#[test]
+fn a_stem_plays_each_version_for_its_own_length() {
+    // Dry ends at 90000 frames, Wet at 120000: switched to Dry, it's silent after Dry's end.
+    let (mut handle, mut engine) = setup(120.0);
+    let (wet, dry) = stem_pair();
+    play_song(&mut handle, stem_song(Some(wet), Some(dry), true, false));
+    let out = render(&mut engine, 130_000, 777);
+    assert!((out[89_999] + 0.25).abs() < 1e-6);
+    assert!(out[90_000..].iter().all(|v| *v == 0.0));
+}
+
+#[test]
+fn a_muted_stem_runs_silently_and_comes_back_in_time() {
+    // A ramp, to check that it comes back at the right place after being unmuted mid-way.
+    let (mut handle, mut engine) = setup(120.0);
+    let ramp: Vec<f32> = (0..200_000).map(|i| i as f32 / 1e6).collect();
+    let wet = Arc::new(SampleData::from_channels("ramp", ramp.clone(), ramp));
+    play_song(&mut handle, stem_song(Some(wet.clone()), None, false, true));
+    assert!(render(&mut engine, 50_000, 512).iter().all(|v| *v == 0.0), "muted: silent");
+
+    handle.send(Command::SetSong(stem_song(Some(wet), None, false, false)));
+    let out = render(&mut engine, 2000, 512);
+    assert!((out[1000] - 51_000.0 / 1e6).abs() < 1e-6, "unmuted, it's where it would have been: {}", out[1000] * 1e6);
+}
+
+#[test]
+fn a_dry_version_loaded_while_playing_is_picked_up() {
+    // Dry wasn't loaded when playback began (it's loaded when first asked for).
+    let (mut handle, mut engine) = setup(120.0);
+    let (wet, dry) = stem_pair();
+    play_song(&mut handle, stem_song(Some(wet.clone()), None, true, false));
+    assert!(render(&mut engine, 10_000, 512).iter().all(|v| *v == 0.0), "Dry asked for, not loaded: silence");
+
+    handle.send(Command::SetSong(stem_song(Some(wet), Some(dry), true, false)));
+    let out = render(&mut engine, 10_000, 512);
+    assert!(out[1000..].iter().all(|v| (v + 0.25).abs() < 1e-6));
+}
+
+#[test]
+fn stems_of_different_lengths_start_together_and_stay_aligned() {
+    let (mut handle, mut engine) = setup(97.0);
+    let a = Arc::new(SampleData::from_channels("a", vec![0.1; 100_000], vec![0.1; 100_000]));
+    let b = Arc::new(SampleData::from_channels("b", vec![0.2; 60_000], vec![0.2; 60_000]));
+    let clip = |track, s: &Arc<SampleData>| Clip {
+        track,
+        start: 0,
+        length: 60 * TICKS_PER_STEP,
+        offset: 0,
+        source: ClipSource::Stem { wet: Some(s.clone()), dry: None },
+    };
+    play_song(&mut handle, Arc::new(Song { clips: vec![clip(0, &a), clip(1, &b)], ..Song::default() }));
+    let out = render(&mut engine, 110_000, 333);
+    assert!((out[0] - 0.3).abs() < 1e-6, "both from frame 0");
+    assert!((out[59_999] - 0.3).abs() < 1e-6 && (out[60_000] - 0.1).abs() < 1e-6, "the shorter one ends on its own last frame");
+    assert!(out[100_000..].iter().all(|v| *v == 0.0));
+}
+
+#[test]
+fn stem_output_does_not_depend_on_block_size() {
+    let run = |block: usize| {
+        let (mut handle, mut engine) = setup(133.0);
+        let (wet, dry) = stem_pair();
+        play_song(&mut handle, stem_song(Some(wet.clone()), Some(dry.clone()), false, false));
+        let mut out = render(&mut engine, 20_000, block);
+        handle.send(Command::SetSong(stem_song(Some(wet.clone()), Some(dry.clone()), true, true)));
+        out.extend(render(&mut engine, 20_000, block));
+        out
+    };
+    // The switch arrives at a block's edge, so compare blocks that share the edge at 20000.
+    assert_eq!(run(64), run(500));
+}
+
+#[test]
+fn switching_stems_allocates_nothing_on_the_audio_thread() {
+    let (mut handle, mut engine) = setup(120.0);
+    let (wet, dry) = stem_pair();
+    play_song(&mut handle, stem_song(Some(wet.clone()), None, false, false));
+    render(&mut engine, 4096, 256);
+    let mut buffer = vec![0.0; 512];
+    let mut events = 0;
+
+    for k in 0..8 {
+        handle.send(Command::SetSong(stem_song(Some(wet.clone()), Some(dry.clone()), k % 2 == 0, k % 3 == 0)));
+        events += allocations_during(|| engine.process(&mut buffer, 2));
+        handle.collect_garbage();
+    }
+
+    assert_eq!(events, 0);
+}

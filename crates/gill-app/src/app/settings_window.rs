@@ -300,13 +300,14 @@ impl GillApp {
             let dir = self.files.path.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf).unwrap_or_else(|| "/".into());
             let file = ProjectFile::from_project(&self.project, self.tempo, &dir);
             let (samples, impulses) = file.files(&dir);
+            let stems = file.stem_files(&dir);
             let path = self.files.path.clone();
             let tx = self.loaded_tx.clone();
             let ctx = ctx.clone();
             self.loading += 1;
 
             std::thread::spawn(move || {
-                let loaded = project_file::load_files(&samples, &impulses, rate);
+                let loaded = project_file::load_files(&samples, &stems, &impulses, rate);
                 let _ = tx.send(Loaded::Project { path, file: Box::new(file), loaded: Box::new(loaded), reopened: true });
                 ctx.request_repaint();
             });
